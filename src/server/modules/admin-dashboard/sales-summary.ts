@@ -53,7 +53,7 @@ export async function resolveSalesFilters(input: SalesFilterInput) {
 
   const city = String(input.city ?? "").trim();
 
-  const dealer = {
+  const dealer: Prisma.DealerProfileWhereInput = {
     ...(region ? { region } : {}),
     ...(asmId === null ? {} : { state: { in: asm?.assignedStates ?? [] } }),
     ...(city ? { city: { equals: city, mode: "insensitive" as const } } : {}),

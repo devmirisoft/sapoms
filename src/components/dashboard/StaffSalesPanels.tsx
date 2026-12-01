@@ -99,6 +99,8 @@ export const STAFF_PANEL_CSS = `
   .sale-all-time { padding: 6px 12px; border: 1px solid rgba(60, 60, 67, .14); border-radius: 10px; background: rgba(255, 255, 255, .88); color: #6e6e73; font-size: 12px; font-weight: 650; cursor: pointer; }
   .sale-all-time:hover:not(:disabled) { color: #1d1d1f; }
   .sale-all-time:disabled { opacity: .45; cursor: default; }
+  .sale-report { margin-left: auto; align-self: center; padding: 6px 12px; border-radius: 10px; background: #02474C; color: #fff; font-size: 12px; font-weight: 650; text-decoration: none; }
+  .sale-report:hover { background: #007C80; }
   .sale-total-label { color: #6e6e73; font-size: 12px; font-weight: 600; }
   .sale-total { font-size: 30px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
   .sale-total-meta { margin-top: -4px; color: #8e8e93; font-size: 11.5px; }
@@ -108,16 +110,20 @@ export const STAFF_PANEL_CSS = `
   .role-count { display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 999px; background: #fff; font-size: 12px; font-variant-numeric: tabular-nums; }
 `;
 
-async function fetchSalesSummary(query: string) {
-  const res = await fetch(`/api/staff/sales-summary?${query}`);
+type SaleSummary = Omit<StaffSalesSummaryData, "cities"> & { cities?: string[]; billed?: number; paid?: number };
+
+async function fetchSalesSummary(endpoint: string, query: string) {
+  const res = await fetch(`${endpoint}?${query}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()).data as StaffSalesSummaryData;
+  return (await res.json()).data as SaleSummary;
 }
 
-export function SaleChartPanel({ breakdown, members, enabled }: {
-  breakdown: StaffBreakdown;
-  members: Array<{ id: string; name: string }>;
+/** Without `breakdown` (the dealer's own chart) it shows no member/city filters and offers a CSV download. */
+export function SaleChartPanel({ breakdown, members = [], enabled, endpoint = "/api/staff/sales-summary" }: {
+  breakdown?: StaffBreakdown;
+  members?: Array<{ id: string; name: string }>;
   enabled: boolean;
+  endpoint?: string;
 }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -128,8 +134,8 @@ export function SaleChartPanel({ breakdown, members, enabled }: {
 
   const query = new URLSearchParams({ from, to, member, city }).toString();
   const summaryQ = useQuery({
-    queryKey: ["staffSalesSummary", query],
-    queryFn: () => fetchSalesSummary(query),
+    queryKey: ["saleSummary", endpoint, query],
+    queryFn: () => fetchSalesSummary(endpoint, query),
     placeholderData: keepPreviousData,
     enabled,
   });
@@ -140,7 +146,7 @@ export function SaleChartPanel({ breakdown, members, enabled }: {
   }));
 
   const memberItems: SegItem[] = [
-    { value: "", label: BREAKDOWN[breakdown].all, tone: "neutral" },
+    { value: "", label: breakdown ? BREAKDOWN[breakdown].all : "", tone: "neutral" },
     ...members.map((option) => ({ value: option.id, label: option.name, tone: "amber" as const })),
   ];
   const cityItems: SegItem[] = [
@@ -168,6 +174,11 @@ export function SaleChartPanel({ breakdown, members, enabled }: {
         >
           All time
         </button>
+        {!breakdown && (
+          <a className="sale-report" href={`${endpoint}?${new URLSearchParams({ from, to, format: "csv" })}`}>
+            Download report
+          </a>
+        )}
       </div>
 
       <div className="sale-total-label">Booking</div>
@@ -175,10 +186,11 @@ export function SaleChartPanel({ breakdown, members, enabled }: {
       <div className="sale-total-meta">
         {summaryQ.isError
           ? "Sales summary failed to load."
-          : `${summary?.orderCount ?? 0} accepted orders · ${from || to ? `${from || "start"} to ${to || "today"}` : "all time"}${city ? ` · ${city}` : ""}`}
+          : `${summary?.orderCount ?? 0} accepted orders · ${from || to ? `${from || "start"} to ${to || "today"}` : "all time"}${city ? ` · ${city}` : ""}`
+            + (summary?.billed === undefined ? "" : ` · billed ${rupee(summary.billed)} · paid ${rupee(summary.paid)}`)}
       </div>
 
-      <div className="sale-filters">
+      {breakdown && <div className="sale-filters">
         {breakdown !== "city" && (
           <SegmentedDropdown
             label={BREAKDOWN[breakdown].noun}
@@ -192,9 +204,9 @@ export function SaleChartPanel({ breakdown, members, enabled }: {
           value={city}
           onChange={setCity}
           items={cityItems}
-          disabled={!summary?.cities.length}
+          disabled={!summary?.cities?.length}
         />
-      </div>
+      </div>}
 
       {summaryQ.isPending ? (
         <div className="chart-empty">Loading sales…</div>

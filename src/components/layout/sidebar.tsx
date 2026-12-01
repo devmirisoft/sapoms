@@ -61,6 +61,7 @@ const NAV: Record<AppRole, NavItem[]> = {
     {                         label: "Today's Sale",        href: "/dashboard/admin/todays-sale",                     icon: <Percent size={15} />         },
     { section: "Forms",       label: "Filter Requirement Forms", href: "/dashboard/admin/forms",                    icon: <FileText size={15} />        },
     { section: "Reports",     label: "Dealer Category Report", href: "/dashboard/admin/reports/dealer-category",     icon: <TrendingUp size={15} />      },
+    {                         label: "Product Insights",   href: "/dashboard/admin/reports/product-insights",       icon: <Package size={15} />         },
     { section: "Accountants", label: "Manage Accountants", href: "/dashboard/admin/manageAccountants/add-account",   icon: <ShieldCheck size={15} />     },
     { section: "Rewards",     label: "Dealer Rewards",     href: "/dashboard/admin/rewards",                         icon: <Gift size={15} />            },
     { section: "System",      label: "Audit Logs",         href: "/dashboard/admin/audit-logs",                      icon: <ScrollText size={15} />      },
@@ -77,6 +78,7 @@ const NAV: Record<AppRole, NavItem[]> = {
     {                      label: "Approved Discounts", href: "/dashboard/dealer/approved-discounts", icon: <Receipt size={15} /> },
     { section: "Finance",  label: "My Ledger",         href: "/Pages/ledger",                  icon: <Wallet size={15} />        },
     {                      label: "My Fund Requests",  href: "/dashboard/dealer/fund-requests", icon: <Receipt size={15} />, badgeKey: "fundRequests" },
+    { section: "Reports",  label: "My Reports",        href: "/dashboard/dealer/reports",      icon: <TrendingUp size={15} />      },
   ],
   staff: [
     { section: "Overview", label: "Dashboard",     href: "/dashboard/staff",                                icon: <LayoutDashboard size={15} /> },
