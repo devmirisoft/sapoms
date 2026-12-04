@@ -49,6 +49,7 @@ type LedgerBillRecord = {
   lastPaymentDate?: Date | string | null
   extraCreditDays?: number | null
   debitNotePaise?: bigint | number | null
+  debitNoteReason?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -169,6 +170,7 @@ function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
     pdfFiles: ledgerBillPdfs(bill),
     paidAmount: money(bill.paidAmountPaise),
     debitNote: money(bill.debitNotePaise),
+    debitNoteReason: bill.debitNoteReason || "",
     lastPaymentDate: normalizeDateOnly(bill.lastPaymentDate),
     extraCreditDays: bill.extraCreditDays ?? 0,
     createdAt: bill.createdAt.toISOString(),
@@ -264,17 +266,23 @@ export function summarizeWalletForLedger(transactions: Array<{ type: WalletTrans
 
 export function calculateLedgerSummary(
   orders: Array<{ status: OrderStatus; acceptanceStatus: OrderAcceptanceStatus; fulfilmentStatus: OrderFulfilmentStatus; finalPayableAmountPaise: bigint }>,
-  transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>
+  transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
+  // Bill debit notes sit on top of the orders' value, so they are debits too.
+  debitNotePaise = BigInt(0)
 ) {
   const accountBook = summarizeOrders(orders as LedgerOrder[]);
   const wallet = summarizeWalletForLedger(transactions);
-  const totalDebit = roundMoney(accountBook.booked + money(wallet.debitPaise));
+  const totalDebit = roundMoney(accountBook.booked + money(wallet.debitPaise) + money(debitNotePaise));
   const totalCredit = money(wallet.creditPaise);
   return { accountBook, totalDebit, totalCredit, netBalance: roundMoney(totalDebit - totalCredit) };
 }
 
-function summaryFrom(orders: LedgerOrder[], transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>) {
-  return calculateLedgerSummary(orders, transactions);
+function summaryFrom(
+  orders: LedgerOrder[],
+  transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
+  bills: Array<{ debitNotePaise: bigint }>
+) {
+  return calculateLedgerSummary(orders, transactions, bills.reduce((sum, bill) => sum + bill.debitNotePaise, BigInt(0)));
 }
 
 async function canAccessDealer(client: LedgerClient, actor: AuthActor, dealerId: bigint) {
@@ -327,13 +335,13 @@ export async function getCollectiveLedger(actor: AuthActor) {
   const [orders, transactions, bills] = dealerIds.length === 0 ? [[], [], []] : await Promise.all([
     prisma.order.findMany({ where: { dealerId: { in: dealerIds } }, include: orderInclude }),
     prisma.walletTransaction.findMany({ where: { dealerId: { in: dealerIds } } }),
-    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true } }),
+    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true } }),
   ]);
 
   return dealers.map((dealer) => {
     const dealerOrders = orders.filter((order) => order.dealerId === dealer.id);
     const dealerTransactions = transactions.filter((tx) => tx.dealerId === dealer.id);
-    const summary = summaryFrom(dealerOrders, dealerTransactions);
+    const summary = summaryFrom(dealerOrders, dealerTransactions, bills.filter((bill) => bill.dealerId === dealer.id));
     // Bill balances still awaiting a recorded payment.
     const pendingDuesPaise = bills
       .filter((bill) => bill.dealerId === dealer.id && bill.billAmountPaise > bill.paidAmountPaise)
@@ -357,7 +365,7 @@ export async function getDealerLedger(actor: AuthActor, rawDealerId: string) {
     prisma.walletTransaction.findMany({ where: { dealerId }, include: { order: true }, orderBy: { createdAt: "desc" } }),
     prisma.ledgerBill.findMany({ where: { dealerId }, orderBy: [{ billDate: "desc" }, { id: "desc" }] }),
   ]);
-  const summary = summaryFrom(orders, transactions);
+  const summary = summaryFrom(orders, transactions, bills);
   const numbers = orderNumbersOf(orders);
   return {
     dealer: normalizeDealer(dealer, dealer.wallet),
@@ -434,10 +442,17 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
   const dealerId = parseBigIntId(rawDealerId, "dealer id");
   if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error("Only Accountant can save ledger bills."), { status: 403 });
 
+  const withoutDispatch = body.withoutDispatch === true;
   const requestedOrderNumbers = Array.isArray(body.orderNumbers)
     ? body.orderNumbers.map((value) => String(value || "").trim()).filter(Boolean)
     : [String(body.orderNumber || body.orderId || "").trim()].filter(Boolean);
   const uniqueRequestedOrderNumbers = Array.from(new Set(requestedOrderNumbers));
+  if (withoutDispatch && requestedOrderNumbers.length !== 1) {
+    throw Object.assign(new Error("Select one order for a bill without dispatch."), { status: 400 });
+  }
+  if (withoutDispatch && Array.isArray(body.shipmentIds) && body.shipmentIds.length > 0) {
+    throw Object.assign(new Error("A bill without dispatch cannot include shipments."), { status: 400 });
+  }
   if (uniqueRequestedOrderNumbers.length === 0) throw Object.assign(new Error("At least one order number is required."), { status: 400 });
 
   const { billAmountPaise, gstPercent, billDate, billNumber } = parseBillFields(body);
@@ -462,7 +477,15 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
       const dealer = await tx.dealerProfile.findFirst({ where: { id: dealerId, deletedAt: null, user: { status: "ACTIVE" } }, select: { id: true } });
       if (!dealer) throw Object.assign(new Error("Dealer not found"), { status: 404 });
 
-      const orderLookups = await Promise.all(uniqueRequestedOrderNumbers.map((orderNumber) => findDealerOrder(tx, dealerId, orderNumber)));
+      const orderLookups = await Promise.all(uniqueRequestedOrderNumbers.map((orderNumber) => withoutDispatch
+        ? tx.order.findFirst({
+          where: { dealerId, orderNumber },
+          select: { id: true, orderNumber: true, legacyPhpId: true, orderDate: true },
+        })
+        : findDealerOrder(tx, dealerId, orderNumber)));
+      if (withoutDispatch && !orderLookups[0]) {
+        throw Object.assign(new Error("Order not found for this dealer."), { status: 404 });
+      }
       const storedOrderNumbers = uniqueRequestedOrderNumbers.map((orderNumber, index) => orderLookups[index]?.legacyPhpId || orderNumber);
       const linkedOrder = orderLookups.length === 1 ? orderLookups[0] : null;
 
@@ -594,9 +617,57 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
 }
 
 /**
+ * Sets a bill's debit note (freight, packing, short payment...) to `debitNote`
+ * rupees; 0 removes it. The note lives inside billAmountPaise, so the bill amount
+ * moves by the difference and every "due = bill - paid" stays right.
+ */
+export async function setLedgerBillDebitNote(actor: AuthActor, rawDealerId: string, body: Record<string, unknown>) {
+  const dealerId = parseBigIntId(rawDealerId, "dealer id");
+  if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error("Only Accountant can add debit notes."), { status: 403 });
+  const billId = parseBigIntId(body.billId, "bill id");
+  const amount = Number(body.debitNote);
+  if (!Number.isFinite(amount) || amount < 0) throw Object.assign(new Error("Enter a valid debit note amount."), { status: 400 });
+  const notePaise = toPaise(amount);
+  const reason = String(body.reason ?? "").trim().slice(0, 500);
+  if (notePaise > BigInt(0) && !reason) throw Object.assign(new Error("Enter the reason for the debit note."), { status: 400 });
+
+  return prisma.$transaction(async (tx) => {
+    const bill = await tx.ledgerBill.findFirst({ where: { id: billId, dealerId } });
+    if (!bill) throw Object.assign(new Error("Ledger bill not found."), { status: 404 });
+    const numbers = await dealerOrderNumbers(tx, dealerId);
+    const delta = notePaise - bill.debitNotePaise;
+    const nextReason = notePaise > BigInt(0) ? reason : null;
+    if (delta === BigInt(0) && nextReason === bill.debitNoteReason) return { changed: false, bill: normalizeLedgerBill(bill, numbers) };
+
+    const nextAmountPaise = bill.billAmountPaise + delta;
+    const updated = await tx.ledgerBill.updateMany({
+      where: { id: bill.id, billAmountPaise: bill.billAmountPaise, paidAmountPaise: { lte: nextAmountPaise } },
+      data: { billAmountPaise: nextAmountPaise, debitNotePaise: notePaise, debitNoteReason: nextReason },
+    });
+    if (updated.count === 0) {
+      throw Object.assign(new Error(`Rs ${money(bill.paidAmountPaise)} is already paid against this bill; the debit note can't bring it lower.`), { status: 422 });
+    }
+    await createAuditLog({
+      tx, actor, action: AUDIT_ACTION.UPDATE, entity: AUDIT_ENTITY.INVOICE, entityId: bill.id,
+      oldValues: { debitNote: money(bill.debitNotePaise), billAmount: money(bill.billAmountPaise), reason: bill.debitNoteReason },
+      newValues: { debitNote: money(notePaise), billAmount: money(nextAmountPaise), reason: nextReason },
+      metadata: { change: "debit_note", orderNumber: bill.orderNumber },
+    });
+    return { changed: true, bill: normalizeLedgerBill(await tx.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } }), numbers) };
+  });
+}
+
+function parseBillIds(value: unknown) {
+  const ids = (Array.isArray(value) ? value : []).map((id) => parseBigIntId(id, "bill id"));
+  if (ids.length === 0) throw Object.assign(new Error("Select the bills."), { status: 400 });
+  return ids;
+}
+
+/**
  * Temporary credit relief for a credit-terms dealer.
- *   days  - adds N days to every bill still unpaid, so the extension lapses on
- *           its own: bills raised afterwards are back on the dealer's base terms.
+ *   days        - adds N days to the selected bills still unpaid, so the extension
+ *                 lapses on its own: other and later bills keep the base terms.
+ *   remove_days - takes the extension off the selected bills.
  *   limit - tops up the temporary pot; orders draw it down once the base limit
  *           is spent, and at zero the dealer is back on the base limit.
  */
@@ -619,9 +690,9 @@ export async function extendDealerCredit(actor: AuthActor, rawDealerId: string, 
     if (type === "days") {
       const days = Number(body.days);
       if (!Number.isInteger(days) || days <= 0 || days > 365) throw Object.assign(new Error("Enter a whole number of days between 1 and 365."), { status: 400 });
-      const bills = await tx.ledgerBill.findMany({ where: { dealerId }, select: { id: true, orderNumber: true, billAmountPaise: true, paidAmountPaise: true } });
+      const bills = await tx.ledgerBill.findMany({ where: { dealerId, id: { in: parseBillIds(body.billIds) } }, select: { id: true, orderNumber: true, billAmountPaise: true, paidAmountPaise: true } });
       const unpaid = bills.filter((bill) => bill.billAmountPaise > bill.paidAmountPaise);
-      if (unpaid.length === 0) throw Object.assign(new Error("No unpaid bills to extend."), { status: 400 });
+      if (unpaid.length === 0) throw Object.assign(new Error("None of the selected bills is unpaid."), { status: 400 });
       await tx.ledgerBill.updateMany({ where: { id: { in: unpaid.map((bill) => bill.id) } }, data: { extraCreditDays: { increment: days } } });
       await createAuditLog({
         tx, actor, action: AUDIT_ACTION.UPDATE, entity: AUDIT_ENTITY.DEALER, entityId: dealerId,
@@ -629,6 +700,22 @@ export async function extendDealerCredit(actor: AuthActor, rawDealerId: string, 
         metadata: { change: "temporary_credit_days", bills: unpaid.map((bill) => bill.orderNumber), note },
       });
       return { type, days, billCount: unpaid.length };
+    }
+
+    if (type === "remove_days") {
+      const bills = await tx.ledgerBill.findMany({
+        where: { dealerId, id: { in: parseBillIds(body.billIds) }, extraCreditDays: { gt: 0 } },
+        select: { id: true, orderNumber: true, extraCreditDays: true },
+      });
+      if (bills.length === 0) throw Object.assign(new Error("No extension to remove on the selected bills."), { status: 400 });
+      await tx.ledgerBill.updateMany({ where: { id: { in: bills.map((bill) => bill.id) } }, data: { extraCreditDays: 0 } });
+      await createAuditLog({
+        tx, actor, action: AUDIT_ACTION.UPDATE, entity: AUDIT_ENTITY.DEALER, entityId: dealerId,
+        oldValues: { extraCreditDays: Object.fromEntries(bills.map((bill) => [bill.id.toString(), bill.extraCreditDays])) },
+        newValues: { extraCreditDays: 0 },
+        metadata: { change: "temporary_credit_days_removed", bills: bills.map((bill) => bill.orderNumber), note },
+      });
+      return { type, billCount: bills.length };
     }
 
     if (type === "limit") {

@@ -19,7 +19,8 @@ import {
   X,
 } from 'lucide-react'
 import { formatDisplayOrderNumber } from '@/lib/orderDisplay'
-import { EditBillModal, invoiceAmountFor, loadBillableShipments, ShipmentPicker, type BillableShipment } from '@/components/ledger/DealerBillsPanel'
+import { EditBillModal, InvoiceOrderPicker, invoiceAmountFor, loadBillableShipments, ShipmentPicker, type BillableShipment } from '@/components/ledger/DealerBillsPanel'
+import { invoiceLink } from '@/lib/invoiceLink'
 import { getCurrentRole } from '@/lib/currentUser'
 import { showToast } from "@/components/ui/toast";
 
@@ -105,6 +106,7 @@ const DEFAULT_CREDIT_DAYS = 60
 const PAYMENT_MODES = ['Cash', 'Cheque', 'NEFT', 'UPI', 'IMPF']
 const EMPTY_BILL_FORM = {
   shipmentIds: [] as string[],
+  orderWithoutDispatch: null as string | null,
   billNumber: '',
   billAmount: '',
   gstPercent: '18',
@@ -343,7 +345,7 @@ export default function DealerLedgerShellPage() {
     if (!isOpen) await ensureDealerDetails(dealer)
   }
 
-  const openBillModal = async (dealer: Dealer) => {
+  const openBillModal = (dealer: Dealer) => {
     setBillDealer(dealer)
     setBillForm(EMPTY_BILL_FORM)
     setBillFiles([])
@@ -358,7 +360,6 @@ export default function DealerLedgerShellPage() {
         setBillDealerShipments([])
         showToast('error', 'Could not load shipments to bill')
       })
-    await ensureDealerDetails(dealer)
   }
 
   const closeBillModal = () => {
@@ -403,8 +404,9 @@ export default function DealerLedgerShellPage() {
     const gst = Number(billForm.gstPercent)
 
     const picked = (billDealerShipments ?? []).filter((shipment) => billForm.shipmentIds.includes(shipment.id))
-    if (picked.length === 0 || amount <= 0 || gst < 0 || !billForm.billDate) {
-      showToast('error', 'Fill all bill fields before saving')
+    const link = invoiceLink(billForm.orderWithoutDispatch, picked)
+    if (!link || !(amount > 0) || gst < 0 || !billForm.billDate) {
+      showToast('error', billForm.orderWithoutDispatch === null ? 'Select shipments and enter the amount and date' : 'Select an order and enter the amount and date')
       return
     }
 
@@ -437,8 +439,7 @@ export default function DealerLedgerShellPage() {
       }
 
       const response = await axios.post(`/api/ledger/${encodeURIComponent(billDealer.Dealer_Id)}`, {
-        orderNumbers: Array.from(new Set(picked.map((shipment) => shipment.orderId))),
-        shipmentIds: picked.map((shipment) => shipment.id),
+        ...link,
         billNumber: billForm.billNumber.trim(),
         billAmount: amount,
         gstPercent: gst,
@@ -455,11 +456,12 @@ export default function DealerLedgerShellPage() {
         [billDealer.Dealer_Id]: [savedBill, ...(prev[billDealer.Dealer_Id] || []).filter((bill) => bill.id !== savedBill.id)],
       }))
       setExpandedDealerId(billDealer.Dealer_Id)
+      void queryClient.invalidateQueries({ queryKey: ['dealer-ledger-shell'] })
       closeBillModal()
-      showToast('success', 'Bill saved')
+      showToast('success', billForm.orderWithoutDispatch === null ? 'Bill saved' : 'Bill saved without dispatch')
     } catch (billError) {
       console.error('[ledger bill]', billError)
-      showToast('error', 'Could not save bill to backend')
+      showToast('error', axios.isAxiosError(billError) ? billError.response?.data?.message || 'Could not save bill' : 'Could not save bill')
     } finally {
       setIsSavingBill(false)
     }
@@ -666,6 +668,7 @@ export default function DealerLedgerShellPage() {
                         detail={dealerDetails[dealer.Dealer_Id]}
                         onExpand={() => handleExpand(dealer)}
                         canManageLedgerEntries={canManageLedgerEntries}
+                        onAddBill={() => openBillModal(dealer)}
                         onPayment={(bill) => openPaymentModal(dealer, bill)}
                         onEdit={(bill) => setEditTarget({ dealer, bill })}
                         onViewPdfs={(bill) => setPdfTarget({ dealer, bill })}
@@ -710,40 +713,56 @@ export default function DealerLedgerShellPage() {
       {billDealer && (
         <ModalShell title="Add Invoice" onClose={closeBillModal}>
           <form onSubmit={submitBill} className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Shipments to bill
-              </label>
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOrderDropdownOpen((open) => !open)}
-                  className="flex w-full items-center justify-between rounded-lg border border-gray-300 bg-white px-3 py-2 text-left text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                >
-                  <span>
-                    {billForm.shipmentIds.length > 0
-                      ? `${billForm.shipmentIds.length} shipment${billForm.shipmentIds.length === 1 ? '' : 's'} selected`
-                      : 'Select shipments'}
-                  </span>
-                  <ChevronDown className={`h-4 w-4 text-gray-400 transition ${orderDropdownOpen ? 'rotate-180' : ''}`} />
-                </button>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={billForm.orderWithoutDispatch !== null} onChange={(event) => {
+                const orderWithoutDispatch = event.target.checked ? '' : null
+                setBillForm((prev) => ({ ...prev, orderWithoutDispatch, shipmentIds: [], billAmount: '' }))
+                setOrderDropdownOpen(false)
+              }} />
+              Without dispatch
+            </label>
+            {billForm.orderWithoutDispatch !== null ? (
+              <InvoiceOrderPicker
+                dealerId={billDealer.Dealer_Id}
+                orderNumber={billForm.orderWithoutDispatch}
+                onSelect={(orderWithoutDispatch) => setBillForm((prev) => ({ ...prev, orderWithoutDispatch }))}
+              />
+            ) : (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  Shipments to bill
+                </label>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOrderDropdownOpen((open) => !open)}
+                    className="flex w-full items-center justify-between rounded-lg border border-gray-300 bg-white px-3 py-2 text-left text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  >
+                    <span>
+                      {billForm.shipmentIds.length > 0
+                        ? `${billForm.shipmentIds.length} shipment${billForm.shipmentIds.length === 1 ? '' : 's'} selected`
+                        : 'Select shipments'}
+                    </span>
+                    <ChevronDown className={`h-4 w-4 text-gray-400 transition ${orderDropdownOpen ? 'rotate-180' : ''}`} />
+                  </button>
 
-                {orderDropdownOpen && (
-                  <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-lg border border-gray-300 bg-white shadow-lg">
-                    {billDealerShipments === null
-                      ? <div className="px-3 py-4 text-sm text-gray-400">Loading shipments…</div>
-                      : <ShipmentPicker shipments={billDealerShipments} selected={billForm.shipmentIds} onToggle={toggleBillShipment} />}
-                  </div>
+                  {orderDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-lg border border-gray-300 bg-white shadow-lg">
+                      {billDealerShipments === null
+                        ? <div className="px-3 py-4 text-sm text-gray-400">Loading shipments…</div>
+                        : <ShipmentPicker shipments={billDealerShipments} selected={billForm.shipmentIds} onToggle={toggleBillShipment} />}
+                    </div>
+                  )}
+                </div>
+                {billForm.shipmentIds.length > 0 && (
+                  <p className="mt-1.5 text-xs text-gray-500">
+                    {(billDealerShipments ?? []).filter((shipment) => billForm.shipmentIds.includes(shipment.id)).map((shipment) => `${shipment.orderLabel} (${shipment.label})`).join(', ')}
+                  </p>
                 )}
+                <p className="mt-1 text-xs text-gray-500">Shipment values are before GST; the amount below adds it.</p>
               </div>
-              {billForm.shipmentIds.length > 0 && (
-                <p className="mt-1.5 text-xs text-gray-500">
-                  {(billDealerShipments ?? []).filter((shipment) => billForm.shipmentIds.includes(shipment.id)).map((shipment) => `${shipment.orderLabel} (${shipment.label})`).join(', ')}
-                </p>
-              )}
-              <p className="mt-1 text-xs text-gray-500">Shipment values are before GST; the amount below adds it.</p>
-            </div>
 
+            )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField
                 label="Invoice Amount"
@@ -982,6 +1001,7 @@ function FragmentRow({
   detail,
   onExpand,
   canManageLedgerEntries,
+  onAddBill,
   onPayment,
   onEdit,
   onViewPdfs,
@@ -996,6 +1016,7 @@ function FragmentRow({
   detail?: DealerDetail
   onExpand: () => void
   canManageLedgerEntries: boolean
+  onAddBill: () => void
   onPayment: (bill: Bill) => void
   onEdit: (bill: Bill) => void
   onViewPdfs: (bill: Bill) => void
@@ -1083,6 +1104,11 @@ function FragmentRow({
                     {detail?.orders?.length ?? 0} orders available for billing
                   </p>
                 </div>
+                {canManageLedgerEntries && (
+                  <button type="button" onClick={onAddBill} disabled={isLoadingDetails} className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                    Add Invoice
+                  </button>
+                )}
                 {isLoadingDetails && (
                   <span className="inline-flex items-center gap-2 text-xs font-medium text-brand-600">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1142,6 +1168,7 @@ function FragmentRow({
                           <td className="px-4 py-3">
                             <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>
                             <div className="text-xs text-gray-500">GST {bill.gstPercent}%</div>
+                            {balance > 0 && <div className="text-xs font-semibold text-red-600">Balance {formatAmount(balance)}</div>}
                           </td>
                           <td className="px-4 py-3 text-gray-600">{formatDate(bill.billDate)}</td>
                           <td className="px-4 py-3 text-gray-600">{formatDateObject(dueDate)}</td>

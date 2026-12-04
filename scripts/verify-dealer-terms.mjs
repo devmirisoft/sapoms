@@ -63,7 +63,7 @@ try {
   const { createDealerOrder } = await import('@/lib/dealerOrderCreate');
   const { placeOrderForApprovedDiscount } = await import('@/lib/discountApprovalOrder');
   const { findUnsetTermsDealers, getDealerCreditStatus, UNSET_TERMS_MESSAGE } = await import('@/lib/dealerCreditLimit');
-  const { extendDealerCredit, recordLedgerPayment } = await import('@/lib/ledgerSystem');
+  const { extendDealerCredit, recordLedgerPayment, setLedgerBillDebitNote } = await import('@/lib/ledgerSystem');
   const { cancelPostgresOrder } = await import('@/lib/postgresOrderStatus');
   const { fillDealerFields } = await import('@/server/terms-content');
   const { DEFAULT_TERMS_BLOCKS } = await import('@/components/terms/TermsDocument');
@@ -223,7 +223,30 @@ try {
   await check('extending credit is refused for the advance dealer, allowed for the credit dealer', async () => {
     await assert.rejects(extendDealerCredit(adminActor, String(ADV.id), { type: 'days', days: 5 }), /not on credit terms/);
     await prisma.ledgerBill.create({ data: { dealerId: CRED.id, orderNumber: 'IT-CRED-1', billAmountPaise: 100_000n, billDate: new Date() } });
-    await extendDealerCredit(adminActor, String(CRED.id), { type: 'days', days: 5 });
+    const bill = await prisma.ledgerBill.findFirstOrThrow({ where: { dealerId: CRED.id, orderNumber: 'IT-CRED-1' } });
+    await extendDealerCredit(adminActor, String(CRED.id), { type: 'days', days: 5, billIds: [String(bill.id)] });
+  });
+  await check('credit days extend only the selected bill, and the extension can be removed', async () => {
+    const [picked, other] = await Promise.all(['IT-EXT-1', 'IT-EXT-2'].map((orderNumber) =>
+      prisma.ledgerBill.create({ data: { dealerId: CRED.id, orderNumber, billAmountPaise: 100_000n, billDate: new Date() } })));
+    const days = async (bill) => (await prisma.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } })).extraCreditDays;
+    await assert.rejects(extendDealerCredit(adminActor, String(CRED.id), { type: 'days', days: 7 }), /Select the bills/);
+    await extendDealerCredit(adminActor, String(CRED.id), { type: 'days', days: 7, billIds: [String(picked.id)] });
+    assert.deepEqual([await days(picked), await days(other)], [7, 0]);
+    await extendDealerCredit(adminActor, String(CRED.id), { type: 'remove_days', billIds: [String(picked.id)] });
+    assert.equal(await days(picked), 0);
+  });
+  await check('a debit note moves the bill amount and can be removed, never below what is paid', async () => {
+    const bill = await prisma.ledgerBill.create({ data: { dealerId: CRED.id, orderNumber: 'IT-DN-1', billAmountPaise: 100_000n, paidAmountPaise: 90_000n, billDate: new Date() } });
+    const read = () => prisma.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } });
+    await assert.rejects(setLedgerBillDebitNote(accountantActor, String(CRED.id), { billId: String(bill.id), debitNote: 50 }), /reason/);
+    await setLedgerBillDebitNote(accountantActor, String(CRED.id), { billId: String(bill.id), debitNote: 150, reason: 'Freight' });
+    assert.deepEqual([(await read()).billAmountPaise, (await read()).debitNotePaise], [115_000n, 15_000n]);
+    await setLedgerBillDebitNote(accountantActor, String(CRED.id), { billId: String(bill.id), debitNote: 0 });
+    assert.deepEqual([(await read()).billAmountPaise, (await read()).debitNotePaise], [100_000n, 0n]);
+    // 1000 incl. a 200 debit note, 900 paid: removing the note would leave 800 < 900.
+    await prisma.ledgerBill.update({ where: { id: bill.id }, data: { debitNotePaise: 20_000n, billAmountPaise: 100_000n } });
+    await assert.rejects(setLedgerBillDebitNote(accountantActor, String(CRED.id), { billId: String(bill.id), debitNote: 0 }), /already paid/);
   });
 
   // ── Terms document ──────────────────────────────────────────────────────────
