@@ -70,7 +70,7 @@ try {
   ({ prisma } = await import('@/server/db/prisma'));
   const [{ db }] = await prisma.$queryRaw`select current_database() as db`;
   assert.equal(db, DB_NAME, 'the app client must be connected to the throwaway database');
-  const { getDealerLedger, getDealerLedgerTransactions, recordLedgerBill, recordLedgerPayment } = await import('@/lib/ledgerSystem');
+  const { getDealerLedger, getDealerLedgerTransactions, recordLedgerBill, recordLedgerPayment, setLedgerBillDebitNote, extendDealerCredit } = await import('@/lib/ledgerSystem');
   const { listUnpaidBills } = await import('@/server/reports/billAgeing');
   const { displayOrderNumber, financialYearLabel } = await import('@/lib/orderDisplay');
   const { nextOrderIdentity } = await import('@/lib/orderIdentity');
@@ -301,6 +301,53 @@ try {
   await check('the bill-ageing report shows the same numbers', async () => {
     const rows = await listUnpaidBills({ id: dealer.id });
     assert.deepEqual(rows.map((row) => row.billNo).sort(), ['OM/26-27/DMS-1505', 'OM/26-27/DMS-2250', 'OM/26-27/DMS-2250', 'OM/26-27/DMS-2263']);
+  });
+
+  await check('an accountant can bill an order with no shipments and manage the new bill', async () => {
+    const orderNumber = 'OM/26-27/DMS-4998';
+    const day = new Date().toISOString().slice(0, 10);
+    const creditDealer = await prisma.dealerProfile.create({ data: {
+      userId: (await user('it-credit-dealer@example.test', 'DEALER')).id, businessName: 'IT Credit Dealer',
+      creditDays: 60, creditLimitPaise: 50_000_000n,
+    } });
+    const creditDealerId = String(creditDealer.id);
+    const noDispatchOrder = await order(4998n, orderNumber, day, 125_000n, { dealerId: creditDealer.id });
+    const sibling = await prisma.ledgerBill.create({ data: {
+      dealerId: creditDealer.id, orderId: noDispatchOrder.id, orderNumber, billAmountPaise: 10_000n, billDate: new Date(day),
+    } });
+    const readCreditLedger = () => getDealerLedger(accountant, creditDealerId);
+    const billInput = { withoutDispatch: true, orderNumbers: [orderNumber], shipmentIds: [], billAmount: 1250, gstPercent: 18, billDate: day, billNumber: 'IT-NO-DISPATCH' };
+    const { bill: saved } = await recordLedgerBill(accountant, creditDealerId, billInput);
+    const stored = await prisma.ledgerBill.findUniqueOrThrow({ where: { id: BigInt(saved.id) } });
+    assert.equal(stored.orderId, noDispatchOrder.id);
+    assert.equal(stored.billAmountPaise, 125_000n);
+    assert.equal(await prisma.orderShipment.count({ where: { OR: [{ orderId: noDispatchOrder.id }, { ledgerBillId: stored.id }] } }), 0);
+    assert.deepEqual(await toBill(), []);
+    assert.equal(saved.billAmount - saved.paidAmount, 1250);
+
+    await setLedgerBillDebitNote(accountant, creditDealerId, { billId: saved.id, debitNote: 50, reason: 'Freight' });
+    await extendDealerCredit(accountant, creditDealerId, { type: 'days', days: 5, billIds: [saved.id] });
+    const updated = (await readCreditLedger()).bills.find((bill) => bill.id === saved.id);
+    assert.equal(updated.debitNote, 50);
+    assert.equal(updated.billAmount - updated.paidAmount, 1300);
+    assert.equal(updated.extraCreditDays, 5);
+    assert.equal((await prisma.ledgerBill.findUniqueOrThrow({ where: { id: sibling.id } })).extraCreditDays, 0);
+    await extendDealerCredit(accountant, creditDealerId, { type: 'remove_days', billIds: [saved.id] });
+    assert.equal((await readCreditLedger()).bills.find((bill) => bill.id === saved.id).extraCreditDays, 0);
+    assert.equal(await statusOf(recordLedgerBill(accountant, creditDealerId, billInput)), 409);
+  });
+  await check('without dispatch rejects missing orders, foreign orders, shipments and other roles', async () => {
+    const otherDealer = await prisma.dealerProfile.create({ data: {
+      userId: (await user('it-other-dealer@example.test', 'DEALER')).id, businessName: 'IT Other Dealer',
+    } });
+    const foreign = await order(4999n, 'OM/26-27/DMS-4999', '2026-11-17', 125_000n, { dealerId: otherDealer.id });
+    const input = { withoutDispatch: true, billAmount: 100, billDate: '2026-11-17', billNumber: 'IT-REJECTED' };
+    const before = await prisma.ledgerBill.count();
+    assert.equal(await statusOf(recordLedgerBill(accountant, dealerId, input)), 400);
+    assert.equal(await statusOf(recordLedgerBill(accountant, dealerId, { ...input, orderNumbers: [foreign.orderNumber] })), 404);
+    assert.equal(await statusOf(recordLedgerBill(accountant, dealerId, { ...input, orderNumbers: ['OM/26-27/DMS-2250'], shipmentIds: ['138'] })), 400);
+    assert.equal(await statusOf(recordLedgerBill({ ...accountant, role: 'ADMIN' }, dealerId, input)), 403);
+    assert.equal(await prisma.ledgerBill.count(), before);
   });
 
   if (process.env.IT_KEEP_DB === '1') console.log(`\nKept ${DB_NAME}.`);

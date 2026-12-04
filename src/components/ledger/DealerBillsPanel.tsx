@@ -2,7 +2,9 @@
 
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
-import { CreditCard, FileText, Loader2, Pencil, Plus, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { invoiceLink } from '@/lib/invoiceLink'
+import { CreditCard, FilePlus, FileText, Loader2, Pencil, Plus, RotateCcw, X } from 'lucide-react'
 import DateInput from '@/components/ui/date-input'
 import { showToast } from '@/components/ui/toast'
 import type { DispatchTrackingOrder } from '@/lib/dispatchTracking'
@@ -31,6 +33,7 @@ export type LedgerBill = {
   pdfFiles?: Array<{ name: string; url: string; bytes?: number }>
   paidAmount: number
   debitNote?: number
+  debitNoteReason?: string
   lastPaymentDate?: string
   extraCreditDays?: number
 }
@@ -43,6 +46,17 @@ export type CreditSnapshot = {
   remaining: number | null
   isOverdue: boolean
 } | null
+
+/** A payment recorded against a bill, as GET /api/ledger/[dealerId]/payment-corrections returns it. */
+type BillPayment = {
+  id: string
+  amount: number
+  paymentDate: string
+  mode: string
+  reference: string
+  recordedBy: string
+  correction: { status: 'PENDING' | 'APPROVED' | 'REJECTED'; amount: number; reviewedBy: string; reviewNote: string } | null
+}
 
 // 'Credit Note' settles the bill without money changing hands (discount,
 // rate difference, return...); the dealer sees it as a debit note.
@@ -92,9 +106,10 @@ export function invoiceAmountFor(shipments: Array<{ amount: number }>) {
 }
 
 /** The rows of the "Shipments to bill" picker, shared by both invoice forms. */
-export function ShipmentPicker({ shipments, selected, onToggle }: {
+export function ShipmentPicker({ shipments, selected, onToggle, lockedIds }: {
   shipments: BillableShipment[]
   selected: string[]
+  lockedIds?: string[]
   onToggle: (shipmentId: string, checked: boolean) => void
 }) {
   if (shipments.length === 0) return <div className="px-3 py-4 text-sm text-gray-400">No shipments to bill</div>
@@ -102,7 +117,7 @@ export function ShipmentPicker({ shipments, selected, onToggle }: {
     <>
       {shipments.map((shipment) => (
         <label key={shipment.id} className="flex cursor-pointer items-center gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0 hover:bg-gray-50">
-          <input type="checkbox" checked={selected.includes(shipment.id)} onChange={(event) => onToggle(shipment.id, event.target.checked)} className="h-4 w-4 rounded border-gray-300 text-brand-600" />
+          <input type="checkbox" checked={selected.includes(shipment.id)} disabled={lockedIds?.includes(shipment.id)} onChange={(event) => onToggle(shipment.id, event.target.checked)} className="h-4 w-4 rounded border-gray-300 text-brand-600" />
           <span className="min-w-0 flex-1">
             <span className="block text-gray-900">{shipment.orderLabel}</span>
             <span className="block truncate text-xs text-gray-500">
@@ -113,6 +128,53 @@ export function ShipmentPicker({ shipments, selected, onToggle }: {
         </label>
       ))}
     </>
+  )
+}
+
+export function InvoiceOrderPicker({ dealerId, orderNumber, onSelect }: {
+  dealerId: string
+  orderNumber: string
+  onSelect: (orderNumber: string) => void
+}) {
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const orders = useQuery({
+    queryKey: ['invoice-orders', dealerId, query],
+    queryFn: async ({ signal }) => {
+      const response = await axios.get('/api/orders-data', {
+        signal,
+        params: { dealer: dealerId, search: query, view: 'summary', limit: 25 },
+      })
+      return response.data.data as Array<{ order_number: string; order_id: string; order_date: string }>
+    },
+  })
+
+  return (
+    <div className="space-y-2">
+      <label className="block">
+        <span className={labelClass}>Search dealer orders</span>
+        <input className={inputClass} value={search} onChange={(event) => {
+          setSearch(event.target.value)
+          onSelect('')
+        }} placeholder="Search by order number" />
+      </label>
+      <label className="block">
+        <span className={labelClass}>Order</span>
+        <select className={inputClass} required value={orderNumber} onChange={(event) => onSelect(event.target.value)}>
+          <option value="">{orders.isPending || search.trim() !== query
+            ? 'Loading orders...'
+            : orders.isError ? 'Could not load orders' : orders.data.length === 0 ? 'No matching orders' : 'Select an order'}</option>
+          {search.trim() === query && orders.data?.map((order) => (
+            <option key={order.order_number} value={order.order_number}>{displayOrderNumber(order)}</option>
+          ))}
+        </select>
+      </label>
+    </div>
   )
 }
 
@@ -316,8 +378,9 @@ export default function DealerBillsPanel({
   /** Fires after an invoice that covers a prefilled shipment is saved. */
   onInvoiceSaved?: () => void
 }) {
-  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit'>(null)
+  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'debitNote' | 'correction'>(null)
   const [busy, setBusy] = useState(false)
+  const [orderWithoutDispatch, setOrderWithoutDispatch] = useState<string | null>(null)
   const [invoiceShipmentIds, setInvoiceShipmentIds] = useState<string[]>([])
   const [invoiceAmount, setInvoiceAmount] = useState('')
   const [invoiceDate, setInvoiceDate] = useState(today)
@@ -331,6 +394,12 @@ export default function DealerBillsPanel({
   const [payment, setPayment] = useState({ amount: '', mode: 'NEFT', date: today(), reference: '' })
   const [extendValue, setExtendValue] = useState('')
   const [extendNote, setExtendNote] = useState('')
+  const [extendBillIds, setExtendBillIds] = useState<string[]>([])
+  const [debitNoteBill, setDebitNoteBill] = useState<LedgerBill | null>(null)
+  const [debitNote, setDebitNote] = useState({ amount: '', reason: '' })
+  const [correctionBill, setCorrectionBill] = useState<LedgerBill | null>(null)
+  const [billPayments, setBillPayments] = useState<BillPayment[] | null>(null)
+  const [correction, setCorrection] = useState({ paymentId: '', amount: '', mode: 'NEFT', date: '', reference: '', reason: '' })
 
   const creditDays = credit?.creditDays ?? 0
   const isCreditDealer = credit !== null
@@ -357,11 +426,15 @@ export default function DealerBillsPanel({
   const close = () => {
     setModal(null)
     setPaymentBill(null)
+    setDebitNoteBill(null)
+    setCorrectionBill(null)
     setExtendValue('')
     setExtendNote('')
+    setExtendBillIds([])
   }
 
   const openInvoice = () => {
+    setOrderWithoutDispatch(null)
     setInvoiceShipmentIds([])
     setInvoiceAmount('')
     setInvoiceDate(today())
@@ -376,6 +449,7 @@ export default function DealerBillsPanel({
   useEffect(() => {
     if (!prefill || !canManageBills || prefillApplied.current) return
     prefillApplied.current = true
+    setOrderWithoutDispatch(null)
     setInvoiceShipmentIds(prefill.shipmentIds)
     setInvoiceAmount(prefill.amount > 0 ? String(invoiceAmountFor([prefill])) : '')
     setInvoiceDate(today())
@@ -408,14 +482,14 @@ export default function DealerBillsPanel({
   const submitInvoice = (event: FormEvent) => {
     event.preventDefault()
     const amount = Number(invoiceAmount)
-    // The orders the ticked shipments belong to; the server refuses a shipment that isn't on them.
-    const orderNumbers = Array.from(new Set([
-      ...selectable.filter((shipment) => invoiceShipmentIds.includes(shipment.id)).map((shipment) => shipment.orderId),
-      // The prefilled order counts only while its shipment is still ticked.
-      ...(invoiceShipment && prefill?.shipmentIds.some((id) => invoiceShipmentIds.includes(id)) ? [invoiceShipment.orderId] : []),
-    ]))
-    if (invoiceShipmentIds.length === 0 || !(amount > 0) || !invoiceDate) {
-      showToast('error', 'Select shipments, amount and date')
+    const picked = invoiceShipmentIds.flatMap((id) => {
+      const shipment = selectable.find((option) => option.id === id)
+      if (shipment) return [shipment]
+      return invoiceShipment && prefill?.shipmentIds.includes(id) ? [{ id, orderId: invoiceShipment.orderId }] : []
+    })
+    const link = invoiceLink(orderWithoutDispatch, picked)
+    if (!link || !(amount > 0) || !invoiceDate) {
+      showToast('error', orderWithoutDispatch === null ? 'Select shipments and enter the amount and date' : 'Select an order and enter the amount and date')
       return
     }
     run(async () => {
@@ -427,16 +501,16 @@ export default function DealerBillsPanel({
         pdfFiles = upload.data?.files || []
       }
       await axios.post(`/api/ledger/${encodeURIComponent(dealerId)}`, {
-        orderNumbers,
+        ...link,
         billAmount: amount,
         gstPercent: INVOICE_GST_PERCENT,
         billDate: invoiceDate,
         billNumber: invoiceBillNumber.trim(),
-        shipmentIds: invoiceShipmentIds,
         pdfNames: invoiceFiles.map((file) => file.name),
         pdfFiles,
       })
-      showToast('success', invoiceShipmentIds.length === 1 ? 'Invoice saved and shipment billed' : 'Invoice saved and shipments billed')
+      const shipmentMessage = link.shipmentIds.length === 1 ? 'Invoice saved and shipment billed' : 'Invoice saved and shipments billed'
+      showToast('success', orderWithoutDispatch !== null ? 'Invoice saved without dispatch' : shipmentMessage)
       void refreshShipments()
       if (invoiceShipment) onInvoiceSaved?.()
     }, 'Could not save invoice')
@@ -473,17 +547,90 @@ export default function DealerBillsPanel({
   const submitExtension = (event: FormEvent) => {
     event.preventDefault()
     const value = Number(extendValue)
+    if (modal === 'days' && extendBillIds.length === 0) {
+      showToast('error', 'Select the invoices to extend')
+      return
+    }
     if (!(value > 0)) {
       showToast('error', modal === 'days' ? 'Enter the number of days' : 'Enter an amount')
       return
     }
     run(async () => {
       await axios.post(`/api/ledger/${encodeURIComponent(dealerId)}/credit-extension`, modal === 'days'
-        ? { type: 'days', days: value, note: extendNote }
+        ? { type: 'days', days: value, billIds: extendBillIds, note: extendNote }
         : { type: 'limit', amount: value, note: extendNote })
-      showToast('success', modal === 'days' ? `Unpaid bills extended by ${value} days` : `Temporary limit of ${formatAmount(value)} added`)
+      showToast('success', modal === 'days'
+        ? `${extendBillIds.length} invoice${extendBillIds.length === 1 ? '' : 's'} extended by ${value} days`
+        : `Temporary limit of ${formatAmount(value)} added`)
     }, 'Could not extend credit')
   }
+
+  const removeExtension = (bill: LedgerBill) => {
+    if (!window.confirm(`Remove the ${bill.extraCreditDays}-day extension on ${billOrders(bill)}? The invoice may become overdue and block ordering.`)) return
+    run(async () => {
+      await axios.post(`/api/ledger/${encodeURIComponent(dealerId)}/credit-extension`, { type: 'remove_days', billIds: [bill.id] })
+      showToast('success', 'Extension removed')
+    }, 'Could not remove extension')
+  }
+
+  const submitDebitNote = (event: FormEvent) => {
+    event.preventDefault()
+    if (!debitNoteBill) return
+    const amount = Number(debitNote.amount)
+    if (!(amount >= 0) || debitNote.amount === '') {
+      showToast('error', 'Enter the debit note amount (0 removes it)')
+      return
+    }
+    run(async () => {
+      await axios.patch(`/api/ledger/${encodeURIComponent(dealerId)}`, { billId: debitNoteBill.id, debitNote: amount, reason: debitNote.reason.trim() })
+      showToast('success', amount > 0 ? 'Debit note saved' : 'Debit note removed')
+    }, 'Could not save debit note')
+  }
+
+  const pickPayment = (row: BillPayment) =>
+    setCorrection((prev) => ({ ...prev, paymentId: row.id, amount: String(row.amount), mode: row.mode || 'NEFT', date: row.paymentDate, reference: row.reference }))
+
+  const openCorrection = async (bill: LedgerBill) => {
+    setCorrectionBill(bill)
+    setBillPayments(null)
+    setCorrection({ paymentId: '', amount: '', mode: 'NEFT', date: '', reference: '', reason: '' })
+    setModal('correction')
+    try {
+      const res = await axios.get(`/api/ledger/${encodeURIComponent(dealerId)}/payment-corrections`, { params: { billId: bill.id } })
+      const rows: BillPayment[] = res.data?.data || []
+      setBillPayments(rows)
+      const first = rows.find((row) => row.correction?.status !== 'PENDING')
+      if (first) pickPayment(first)
+    } catch (error) {
+      setBillPayments([])
+      showToast('error', axios.isAxiosError(error) ? error.response?.data?.message || 'Could not load payments' : 'Could not load payments')
+    }
+  }
+
+  const submitCorrection = (event: FormEvent) => {
+    event.preventDefault()
+    if (!correction.paymentId) {
+      showToast('error', 'Select the payment to correct')
+      return
+    }
+    if (!(Number(correction.amount) > 0) || !correction.date || !correction.reason.trim()) {
+      showToast('error', 'Enter the correct amount, date and the reason')
+      return
+    }
+    run(async () => {
+      await axios.post(`/api/ledger/${encodeURIComponent(dealerId)}/payment-corrections`, {
+        paymentId: correction.paymentId,
+        amount: Number(correction.amount),
+        paymentDate: correction.date,
+        paymentMode: correction.mode,
+        reference: correction.reference.trim(),
+        reason: correction.reason.trim(),
+      })
+      showToast('success', 'Sent to Admin for approval. The ledger changes once it is approved.')
+    }, 'Could not send the correction')
+  }
+
+  const unpaidBills = bills.filter((bill) => bill.billAmount > bill.paidAmount)
 
   return (
     <>
@@ -577,11 +724,31 @@ export default function DealerBillsPanel({
                         <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>
                         {bill.billNumber && <div className="font-mono text-xs text-gray-700">#{bill.billNumber}</div>}
                         <div className="text-xs text-gray-500">Paid {formatAmount(bill.paidAmount)}</div>
+                        {balance > 0 && <div className="text-xs font-semibold text-red-600">Balance {formatAmount(balance)}</div>}
+                        {(bill.debitNote || 0) > 0 && (
+                          <div className="text-xs text-gray-500" title={bill.debitNoteReason || undefined}>incl. debit note {formatAmount(bill.debitNote)}</div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-gray-600">{formatDate(new Date(`${bill.billDate}T00:00:00`))}</td>
                       <td className="px-4 py-3 text-gray-600">
                         {isCreditDealer ? formatDate(due) : '-'}
-                        {(bill.extraCreditDays || 0) > 0 && <div className="text-xs font-medium text-brand-600">+{bill.extraCreditDays} days extended</div>}
+                        {(bill.extraCreditDays || 0) > 0 && (
+                          <div className="flex items-center gap-1 text-xs font-medium text-brand-600">
+                            +{bill.extraCreditDays} days extended
+                            {canExtendCredit && isCreditDealer && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => removeExtension(bill)}
+                                className="rounded p-0.5 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                                aria-label="Remove extension"
+                                title="Remove extension"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${balance === 0 ? 'bg-emerald-50 text-emerald-700' : left < 0 || !isCreditDealer ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700'}`}>
@@ -613,6 +780,17 @@ export default function DealerBillsPanel({
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                setDebitNoteBill(bill)
+                                setDebitNote({ amount: bill.debitNote ? String(bill.debitNote) : '', reason: bill.debitNoteReason || '' })
+                                setModal('debitNote')
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            >
+                              <FilePlus className="h-3.5 w-3.5" /> Debit Note
+                            </button>
+                            <button
+                              type="button"
                               disabled={balance === 0}
                               onClick={() => {
                                 setPaymentBill(bill)
@@ -622,6 +800,15 @@ export default function DealerBillsPanel({
                               className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-500 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <CreditCard className="h-3.5 w-3.5" /> Add Payment
+                            </button>
+                            <button
+                              type="button"
+                              disabled={bill.paidAmount === 0}
+                              onClick={() => void openCorrection(bill)}
+                              title="Fix a wrongly entered payment; Admin approves before the ledger changes"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" /> Correct Payment
                             </button>
                           </div>
                         )}
@@ -644,15 +831,29 @@ export default function DealerBillsPanel({
                 Saving moves it to Billed Shipments.
               </div>
             )}
-            <div>
-              <span className={labelClass}>Shipments to bill</span>
-              <div className="max-h-56 overflow-y-auto rounded-lg border border-gray-300">
-                {shipmentsLoading && selectable.length === 0
-                  ? <div className="px-3 py-4 text-sm text-gray-400">Loading shipments…</div>
-                  : <ShipmentPicker shipments={selectable} selected={invoiceShipmentIds} onToggle={toggleShipment} />}
+            {!invoiceShipment && (
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={orderWithoutDispatch !== null} onChange={(event) => {
+                  setOrderWithoutDispatch(event.target.checked ? '' : null)
+                  setInvoiceShipmentIds([])
+                  setInvoiceAmount('')
+                }} />
+                Without dispatch
+              </label>
+            )}
+            {orderWithoutDispatch !== null ? (
+              <InvoiceOrderPicker dealerId={dealerId} orderNumber={orderWithoutDispatch} onSelect={setOrderWithoutDispatch} />
+            ) : (
+              <div>
+                <span className={labelClass}>Shipments to bill</span>
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-gray-300">
+                  {shipmentsLoading && selectable.length === 0
+                    ? <div className="px-3 py-4 text-sm text-gray-400">Loading shipments…</div>
+                    : <ShipmentPicker shipments={selectable} selected={invoiceShipmentIds} lockedIds={invoiceShipment ? prefill?.shipmentIds : undefined} onToggle={toggleShipment} />}
+                </div>
+                <p className="mt-1 text-xs text-gray-500">Shipment values are before GST; the amount below adds {INVOICE_GST_PERCENT}%.</p>
               </div>
-              <p className="mt-1 text-xs text-gray-500">Shipment values are before GST; the amount below adds {INVOICE_GST_PERCENT}%.</p>
-            </div>
+            )}
             <label className="block">
               <span className={labelClass}>Invoice amount <span className="normal-case italic text-gray-400">(GST included)</span></span>
               <input type="number" min="0" step="0.01" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} className={inputClass} required />
@@ -726,14 +927,126 @@ export default function DealerBillsPanel({
         </Modal>
       )}
 
+      {modal === 'correction' && correctionBill && (
+        <Modal title="Correct Payment" onClose={close}>
+          <form onSubmit={submitCorrection} className="space-y-4">
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              Invoice {correctionBill.billNumber ? `#${correctionBill.billNumber} ` : ''}for order {billOrders(correctionBill) || '-'} · Paid {formatAmount(correctionBill.paidAmount)} of {formatAmount(correctionBill.billAmount)}.
+              Admin approves the correction before the ledger changes.
+            </div>
+            <div>
+              <span className={labelClass}>Payment to correct</span>
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-gray-300">
+                {billPayments === null && <div className="px-3 py-4 text-sm text-gray-400">Loading payments…</div>}
+                {billPayments?.length === 0 && <div className="px-3 py-4 text-sm text-gray-400">No app payment on this invoice to correct.</div>}
+                {billPayments?.map((row) => {
+                  const pending = row.correction?.status === 'PENDING'
+                  return (
+                    <label key={row.id} className={`flex items-start gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0 ${pending ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-gray-50'}`}>
+                      <input type="radio" name="payment" disabled={pending} checked={correction.paymentId === row.id} onChange={() => pickPayment(row)} className="mt-1 h-4 w-4 text-brand-600" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold text-gray-900">{formatAmount(row.amount)} · {row.mode || '-'}</span>
+                        <span className="block truncate text-xs text-gray-500">{row.paymentDate ? formatDate(new Date(`${row.paymentDate}T00:00:00`)) : '-'}{row.reference ? ` · ${row.reference}` : ''}{row.recordedBy ? ` · by ${row.recordedBy}` : ''}</span>
+                        {row.correction && (
+                          <span className={`block text-xs font-medium ${pending ? 'text-amber-700' : row.correction.status === 'APPROVED' ? 'text-emerald-700' : 'text-red-600'}`}>
+                            {pending
+                              ? `Correction to ${formatAmount(row.correction.amount)} awaiting Admin`
+                              : `Last correction ${row.correction.status.toLowerCase()}${row.correction.reviewedBy ? ` by ${row.correction.reviewedBy}` : ''}${row.correction.reviewNote ? `: ${row.correction.reviewNote}` : ''}`}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+            {correction.paymentId && (
+              <>
+                <label className="block">
+                  <span className={labelClass}>Correct amount</span>
+                  <input type="number" min="0.01" step="0.01" value={correction.amount} onChange={(event) => setCorrection((prev) => ({ ...prev, amount: event.target.value }))} className={inputClass} required />
+                </label>
+                <div className="grid grid-cols-2 gap-4">
+                  <label className="block">
+                    <span className={labelClass}>Mode</span>
+                    <select value={correction.mode} onChange={(event) => setCorrection((prev) => ({ ...prev, mode: event.target.value }))} className={inputClass}>
+                      {Array.from(new Set([...PAYMENT_MODES, correction.mode])).map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className={labelClass}>Date</span>
+                    <DateInput value={correction.date} onChange={(event) => setCorrection((prev) => ({ ...prev, date: event.target.value }))} className={inputClass} />
+                  </label>
+                </div>
+                <label className="block">
+                  <span className={labelClass}>Reference</span>
+                  <input value={correction.reference} onChange={(event) => setCorrection((prev) => ({ ...prev, reference: event.target.value }))} maxLength={200} className={inputClass} />
+                </label>
+                <label className="block">
+                  <span className={labelClass}>Reason for the correction</span>
+                  <input value={correction.reason} onChange={(event) => setCorrection((prev) => ({ ...prev, reason: event.target.value }))} maxLength={500} className={inputClass} required placeholder="Explain why this payment needs correcting" />
+                </label>
+              </>
+            )}
+            <Actions onCancel={close} busy={busy} label="Send for Approval" />
+          </form>
+        </Modal>
+      )}
+
+      {modal === 'debitNote' && debitNoteBill && (
+        <Modal title="Debit Note" onClose={close}>
+          <form onSubmit={submitDebitNote} className="space-y-4">
+            <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
+              Invoice {debitNoteBill.billNumber ? `#${debitNoteBill.billNumber} ` : ''}for order {billOrders(debitNoteBill)} · {formatAmount(debitNoteBill.billAmount)}
+              {(debitNoteBill.debitNote || 0) > 0 && ` (incl. ${formatAmount(debitNoteBill.debitNote)} debit note)`}
+              . The debit note is added to the invoice amount; set 0 to remove it.
+            </div>
+            <label className="block">
+              <span className={labelClass}>Debit note amount</span>
+              <input type="number" min="0" step="0.01" value={debitNote.amount} onChange={(event) => setDebitNote((prev) => ({ ...prev, amount: event.target.value }))} className={inputClass} required />
+            </label>
+            <label className="block">
+              <span className={labelClass}>Reason</span>
+              <input value={debitNote.reason} onChange={(event) => setDebitNote((prev) => ({ ...prev, reason: event.target.value }))} maxLength={500} className={inputClass} required={Number(debitNote.amount) > 0} placeholder="Freight, packing, short payment..." />
+            </label>
+            <Actions onCancel={close} busy={busy} label="Save Debit Note" />
+          </form>
+        </Modal>
+      )}
+
       {(modal === 'days' || modal === 'limit') && (
         <Modal title={modal === 'days' ? 'Extend Credit Days' : 'Add Temporary Credit Limit'} onClose={close}>
           <form onSubmit={submitExtension} className="space-y-4">
             <p className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
               {modal === 'days'
-                ? `Adds days to every unpaid invoice only. New invoices go back to the normal ${creditDays}-day terms.`
+                ? `Adds days to the selected invoices only. Other and new invoices keep the normal ${creditDays}-day terms.`
                 : `Extra headroom on top of the ${formatAmount(credit?.creditLimit ?? 0)} limit. Once orders use it up, the limit goes back to ${formatAmount(credit?.creditLimit ?? 0)}.`}
             </p>
+            {modal === 'days' && (
+              <div>
+                <span className={labelClass}>Invoices to extend</span>
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-gray-300">
+                  {unpaidBills.length === 0 && <div className="px-3 py-4 text-sm text-gray-400">No unpaid invoices</div>}
+                  {unpaidBills.map((bill) => (
+                    <label key={bill.id} className="flex cursor-pointer items-center gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0 hover:bg-gray-50">
+                      <input
+                        type="checkbox"
+                        checked={extendBillIds.includes(bill.id)}
+                        onChange={(event) => setExtendBillIds((prev) => event.target.checked ? [...prev, bill.id] : prev.filter((id) => id !== bill.id))}
+                        className="h-4 w-4 rounded border-gray-300 text-brand-600"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-gray-900">{bill.billNumber ? `#${bill.billNumber} · ` : ''}{billOrders(bill) || 'Opening bill'}</span>
+                        <span className="block text-xs text-gray-500">
+                          Due {formatDate(dueDate(bill, creditDays))}{(bill.extraCreditDays || 0) > 0 ? ` (already +${bill.extraCreditDays} days)` : ''}
+                        </span>
+                      </span>
+                      <span className="text-xs font-semibold text-red-600">{formatAmount(bill.billAmount - bill.paidAmount)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
             <label className="block">
               <span className={labelClass}>{modal === 'days' ? 'Extra days' : 'Extra amount'}</span>
               <input type="number" min="1" step={modal === 'days' ? '1' : '0.01'} value={extendValue} onChange={(event) => setExtendValue(event.target.value)} className={inputClass} required />

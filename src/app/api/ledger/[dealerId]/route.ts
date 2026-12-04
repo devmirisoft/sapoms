@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/server/auth/session";
 import { serializePrismaValue } from "@/server/db/prisma-serialize";
-import { getDealerLedger, recordLedgerBill, updateLedgerBill } from "@/lib/ledgerSystem";
+import { getDealerLedger, recordLedgerBill, setLedgerBillDebitNote, updateLedgerBill } from "@/lib/ledgerSystem";
 
 export const runtime = "nodejs";
 
@@ -49,7 +49,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ de
     const actor = await requireAuth();
     const { dealerId } = await params;
     const body = await req.json().catch(() => ({}));
-    const result = await updateLedgerBill(actor, dealerId, body);
+    const result = body.debitNote !== undefined
+      ? await setLedgerBillDebitNote(actor, dealerId, body)
+      : await updateLedgerBill(actor, dealerId, body);
     return NextResponse.json(serializePrismaValue({ success: true, ...result }), { headers: { "Cache-Control": "no-store" } });
   } catch (error: any) {
     const status = Number(error?.status) || (error?.message === "Unauthenticated" ? 401 : 500);
