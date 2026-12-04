@@ -24,6 +24,7 @@
     "test:order-search": "node -r dotenv/config scripts/verify-order-number-search.mjs",
     "test:order-emails": "node -r dotenv/config scripts/verify-order-emails.mjs",
     "test:partial-discount": "node scripts/verify-partial-discount.mjs",
+    "test:profile-image": "node scripts/verify-profile-image-cleanup.mjs",
     "auth:create-user": "node scripts/create-auth-user.mjs",
     "agent:hello": "node -r dotenv/config scripts/agent-hello.mjs",
     "agent:tools-check": "node -r dotenv/config scripts/agent-tools-check.mjs",

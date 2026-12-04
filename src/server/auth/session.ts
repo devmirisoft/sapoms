@@ -278,6 +278,7 @@ async function loadUserWithProfiles(userId: bigint) {
           id: true,
           displayName: true,
           designation: true,
+          imageUrl: true,
           location: true,
           staffRoleType: true,
           salesRegion: true,

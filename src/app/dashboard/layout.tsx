@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, LogOut, Maximize, Minimize, Moon, RefreshCw, Sun, UserRound } from "lucide-react";
+import { Camera, ChevronDown, LogOut, Maximize, Minimize, Moon, RefreshCw, Sun, UserRound } from "lucide-react";
 
 import RouteGuard from "@/components/auth/RouteGuard";
 import DashboardSmartSearch from "@/components/dashboard/DashboardSmartSearch";
@@ -11,7 +11,8 @@ import NotificationBell from "@/components/dashboard/NotificationBell";
 import SmartSearchBar from "@/components/SartSearchBar";
 import Sidebar from "@/components/layout/sidebar";
 import { type AppRole, type StoredUser } from "@/lib/roleAccess";
-import { logout } from "@/lib/currentUser";
+import { logout, refreshCurrentUser } from "@/lib/currentUser";
+import { showToast } from "@/components/ui/toast";
 import { useAuthSession } from "@/hooks/useAuthSession";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -117,6 +118,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   };
 
   const handleLogout = () => void logout();
+
+  const uploadPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUserMenu(false);
+    const form = new FormData();
+    form.append("image", file);
+    const res = await fetch("/api/profile/image", { method: "POST", body: form, credentials: "include" }).catch(() => null);
+    const json = await res?.json().catch(() => null);
+    if (!res?.ok) return showToast("error", json?.message || "Profile picture could not be updated");
+    showToast("success", "Profile picture updated");
+    void refreshCurrentUser();
+  };
 
   return (
     <RouteGuard>
@@ -443,7 +458,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   aria-expanded={userMenu}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img className="dl-avatar" src={String(user?.ADMIN_IMAGE || "/image.png")} alt="" />
+                  <img className="dl-avatar" src={String(user?.image || "/image.png")} alt="" />
                   <span className="dl-user-name">{displayName}</span>
                   <ChevronDown size={14} />
                 </button>
@@ -459,6 +474,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <UserRound size={15} /> Profile
                       </Link>
                     )}
+                    <label className="dl-menu-item" role="menuitem" style={{ cursor: "pointer" }}>
+                      <Camera size={15} /> Change photo
+                      <input type="file" accept="image/*" hidden onChange={uploadPhoto} />
+                    </label>
                     <button className="dl-menu-item danger" role="menuitem" onClick={handleLogout}>
                       <LogOut size={15} /> Sign out
                     </button>

@@ -916,6 +916,7 @@ export default function ViewOrderDealerPage() {
   const [viewMode,  setViewMode ] = useState<ViewMode>("table");
   const [localOrderNote, setLocalOrderNote] = useState("");
   const [packLookup, setPackLookup] = useState<Record<string, number>>({});
+  const [specLookup, setSpecLookup] = useState<Record<string, string>>({});
   const [orderMeta, setOrderMeta] = useState<OrderMeta | null>(null);
   const [activeOrderHeader, setActiveOrderHeader] = useState<ActiveOrderHeader | null>(null);
   const isPostgresDetail = activeOrderHeader?.__source === "postgres";
@@ -1241,15 +1242,23 @@ export default function ViewOrderDealerPage() {
       .then(r => r.json())
       .then((data: Array<Record<string, unknown>>) => {
         const map: Record<string, number> = {};
+        const specs: Record<string, string> = {};
         (data ?? []).forEach(product => {
           const variants = Array.isArray(product.variants) ? product.variants as Array<Record<string, unknown>> : [];
           variants.forEach((variant) => {
             const catNo = String(variant.sku ?? variant.id ?? "").trim();
             const pack = Number(variant.pack ?? variant.packSize ?? variant.pack_size);
             if (catNo && Number.isFinite(pack) && pack > 0) map[catNo] = pack;
+            // Same "Key: value" spec text the cart shows (capacity, diameter, ...).
+            const specText = Object.entries((variant.specs ?? {}) as Record<string, unknown>)
+              .filter(([key, value]) => key.trim() && String(value ?? "").trim())
+              .map(([key, value]) => `${key}: ${value}`)
+              .join(" • ");
+            if (catNo && specText) specs[catNo] = specText;
           });
         });
         setPackLookup(map);
+        setSpecLookup(specs);
       })
       .catch(() => {});
   }, []);
@@ -2328,10 +2337,13 @@ export default function ViewOrderDealerPage() {
                             {isDisabled && <span className="mt-1 block text-[11px] font-semibold leading-4 text-red-600">Disabled: {o.productDisabledNote}</span>}
                           </td>
                           <td
-                            className="px-4 py-3.5 max-w-[140px] cursor-help"
-                            title={[o.product_discription, o.fallbackProductNote && `Product Note: ${o.fallbackProductNote}`, o.remark, o.remarks].filter(Boolean).join("\n") || undefined}
+                            className="px-4 py-3.5 max-w-[220px] cursor-help"
+                            title={[specLookup[String(o.orderdata_cat_no ?? "").trim()], o.product_discription, o.fallbackProductNote && `Product Note: ${o.fallbackProductNote}`, o.remark, o.remarks].filter(Boolean).join("\n") || undefined}
                           >
-                            {(o.product_discription || !(o.fallbackProductNote || o.remark || o.remarks)) && (
+                            {specLookup[String(o.orderdata_cat_no ?? "").trim()] && (
+                              <span className="block truncate text-[12px] font-medium text-gray-700">{specLookup[String(o.orderdata_cat_no ?? "").trim()]}</span>
+                            )}
+                            {(o.product_discription || !(specLookup[String(o.orderdata_cat_no ?? "").trim()] || o.fallbackProductNote || o.remark || o.remarks)) && (
                               <span className="block truncate text-[12px] text-gray-600">{o.product_discription || "—"}</span>
                             )}
                             {o.fallbackProductNote && (

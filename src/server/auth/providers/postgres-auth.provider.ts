@@ -55,6 +55,7 @@ const authUserInclude = {
       id: true,
       displayName: true,
       designation: true,
+      imageUrl: true,
       location: true,
       staffRoleType: true,
       salesRegion: true,
