@@ -88,6 +88,10 @@ export async function countsFor(actor: AuthActor) {
     if (actor.role === "ACCOUNTANT") {
       add("settlements", () => prisma.walletSettlement.count({ where: { status: "OPEN" } }));
     }
+
+    if (actor.role === "ADMIN") {
+      add("paymentCorrections", () => prisma.paymentCorrectionRequest.count({ where: { status: "PENDING" } }));
+    }
   }
 
   // A badge is ancillary: one failing query must not blank the rest.

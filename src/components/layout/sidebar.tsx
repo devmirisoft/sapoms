@@ -16,7 +16,7 @@ import { logout } from "@/lib/currentUser";
 import { useAuthSession } from "@/hooks/useAuthSession";
 
 type NavItem = { label: string; href: string; icon: React.ReactNode; section?: string; badgeKey?: BadgeKey };
-type BadgeKey = "discountRequests" | "fundRequests" | "dealerRequests" | "pendingOrders" | "drafts" | "orders" | "settlements" | "terms";
+type BadgeKey = "discountRequests" | "fundRequests" | "dealerRequests" | "pendingOrders" | "drafts" | "orders" | "settlements" | "terms" | "paymentCorrections";
 type SidebarUser = {
   role: AppRole;
   name?: string;
@@ -55,6 +55,7 @@ const NAV: Record<AppRole, NavItem[]> = {
     {                         label: "Pending Products",    href: "/dashboard/admin/pending-products",                icon: <Package size={15} />         },
     {                         label: "Discount Approvals",  href: "/dashboard/admin/custom-discount-approvals",       icon: <Receipt size={15} />, badgeKey: "discountRequests" },
     {                         label: "Fund Requests",       href: "/dashboard/admin/fund-requests",                 icon: <Wallet size={15} />, badgeKey: "fundRequests" },
+    {                         label: "Payment Corrections", href: "/dashboard/admin/payment-corrections",           icon: <Wallet size={15} />, badgeKey: "paymentCorrections" },
     {                         label: "Courier Services",    href: "/dashboard/admin/couriers",                        icon: <Truck size={15} />           },
     { section: "Content",     label: "Slider Images",      href: "/dashboard/admin/slider",                          icon: <Images size={15} />          },
     {                         label: "Hot Items",           href: "/dashboard/admin/hot-items",                       icon: <Images size={15} />          },
@@ -255,7 +256,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
 
   const grouped: { section?: string; items: NavItem[] }[] = [];
   const hiddenSections = user?.authRole === "nsm" ? NSM_HIDDEN_SECTIONS : null;
-  (role ? NAV[role] : []).filter(item => !(item.badgeKey === "terms" && user?.termsActive === false)).forEach(item => {
+  (role ? NAV[role] : []).filter(item => !(item.badgeKey === "terms" && user?.termsActive === false) && !(item.badgeKey === "paymentCorrections" && hiddenSections)).forEach(item => {
     if (item.section) {
       grouped.push({ section: item.section, items: [item] });
     } else {

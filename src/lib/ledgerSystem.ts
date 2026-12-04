@@ -10,6 +10,7 @@ import { AUDIT_ACTION, AUDIT_ENTITY } from "@/lib/auditActions";
 import { displayOrderNumber, formatDisplayOrderNumber } from "@/lib/orderDisplay";
 import { createAuditLog } from "@/server/audit/audit-log";
 import { dealerTerms } from "@/lib/dealerCreditLimit";
+import { correctedPaidPaise } from "@/lib/paymentCorrection";
 
 export type LedgerOrderState = "Cancelled" | "Awaiting" | "SupposedToGo" | "SentAndSettled";
 
@@ -801,5 +802,237 @@ export async function recordLedgerPayment(actor: AuthActor, rawDealerId: string,
       : null;
 
     return { ...result, bill: updatedBill ? normalizeLedgerBill(updatedBill, numbers) : null };
+  });
+}
+
+/* ── Payment corrections: the accountant asks, an Admin approves ──────────────
+   A wrongly entered payment is recorded in
+   two rows: the CREDIT wallet transaction and the bill's paidAmountPaise. Approval
+   rewrites both together; nothing changes while the request is pending. */
+
+function ledgerPaymentsOnBill(billId: bigint): Prisma.WalletTransactionWhereInput {
+  return {
+    type: WalletTransactionType.CREDIT,
+    AND: [{ metadata: { path: ["ledgerPayment"], equals: true } }, { metadata: { path: ["billId"], equals: billId.toString() } }],
+  };
+}
+
+function jsonObject(value: Prisma.JsonValue | null) {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function metaDate(value: unknown) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+}
+
+/** The payments recorded against one bill, newest first, each with its latest correction request. */
+export async function getBillPayments(actor: AuthActor, rawDealerId: string, rawBillId: string) {
+  const dealerId = parseBigIntId(rawDealerId, "dealer id");
+  const billId = parseBigIntId(rawBillId, "bill id");
+  if (actor.role !== "ACCOUNTANT" && !isAdminLike(actor)) throw Object.assign(new Error("Ledger access denied."), { status: 403 });
+  const payments = await prisma.walletTransaction.findMany({
+    where: { dealerId, ...ledgerPaymentsOnBill(billId) },
+    include: { paymentCorrections: { orderBy: { createdAt: "desc" }, take: 1 } },
+    orderBy: { createdAt: "desc" },
+  });
+  return payments.map((payment) => {
+    const meta = jsonObject(payment.metadata);
+    const latest = payment.paymentCorrections[0];
+    return {
+      id: payment.id.toString(),
+      amount: money(payment.amountPaise),
+      paymentDate: metaDate(meta.paymentDate) ?? normalizeDateOnly(payment.createdAt) ?? "",
+      mode: typeof meta.paymentMode === "string" ? meta.paymentMode : "",
+      reference: payment.reference ?? "",
+      recordedBy: typeof meta.actorName === "string" ? meta.actorName : "",
+      correction: latest
+        ? { status: latest.status, amount: money(latest.newAmountPaise), reviewedBy: latest.reviewedByName ?? "", reviewNote: latest.reviewNote ?? "" }
+        : null,
+    };
+  });
+}
+
+/** The accountant's fix to a payment recorded against a bill. Applied only when an Admin approves it. */
+export async function requestPaymentCorrection(actor: AuthActor, rawDealerId: string, body: Record<string, unknown>) {
+  const dealerId = parseBigIntId(rawDealerId, "dealer id");
+  if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error("Only Accountant can correct payments."), { status: 403 });
+  const paymentId = parseBigIntId(body.paymentId, "payment id");
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) throw Object.assign(new Error("Enter the correct amount."), { status: 400 });
+  const newAmountPaise = toPaise(amount);
+  const newPaymentDate = parseDateOnly(body.paymentDate, "payment date");
+  const newMode = String(body.paymentMode ?? "").trim().slice(0, 40);
+  if (!newMode) throw Object.assign(new Error("Select the payment mode."), { status: 400 });
+  const newReference = String(body.reference ?? "").trim().slice(0, 200) || null;
+  const reason = String(body.reason ?? "").trim().slice(0, 500);
+  if (!reason) throw Object.assign(new Error("Enter the reason for the correction."), { status: 400 });
+
+  return prisma.$transaction(async (tx) => {
+    // Serialize requests for the same payment so only one can enter the pending queue.
+    await tx.$executeRaw`SELECT id FROM wallet_transactions WHERE id = ${paymentId} AND dealer_id = ${dealerId} FOR UPDATE`;
+    const payment = await tx.walletTransaction.findFirst({ where: { id: paymentId, dealerId, type: WalletTransactionType.CREDIT } });
+    const meta = jsonObject(payment?.metadata ?? null);
+    const billId = String(meta.billId ?? "");
+    if (!payment || meta.ledgerPayment !== true || !/^\d+$/.test(billId)) {
+      throw Object.assign(new Error("Only a payment recorded against a bill can be corrected."), { status: 404 });
+    }
+    // A payment that moved the wallet balance would need every later balance rewritten as well.
+    if (payment.balanceBeforePaise !== payment.balanceAfterPaise) {
+      throw Object.assign(new Error("This payment changed the wallet balance; correct it with a wallet adjustment instead."), { status: 422 });
+    }
+    if (await tx.paymentCorrectionRequest.count({ where: { walletTransactionId: payment.id, status: "PENDING" } })) {
+      throw Object.assign(new Error("This payment already has a correction waiting for Admin approval."), { status: 409 });
+    }
+
+    const oldDate = metaDate(meta.paymentDate);
+    const oldMode = typeof meta.paymentMode === "string" ? meta.paymentMode : null;
+    const unchanged = payment.amountPaise === newAmountPaise
+      && oldDate === normalizeDateOnly(newPaymentDate)
+      && oldMode === newMode
+      && (payment.reference || null) === newReference;
+    if (unchanged) throw Object.assign(new Error("Nothing to correct: these details match the recorded payment."), { status: 400 });
+
+    const request = await tx.paymentCorrectionRequest.create({
+      data: {
+        dealerId,
+        billId: BigInt(billId),
+        walletTransactionId: payment.id,
+        oldAmountPaise: payment.amountPaise,
+        newAmountPaise,
+        oldPaymentDate: oldDate ? new Date(`${oldDate}T00:00:00.000Z`) : null,
+        newPaymentDate,
+        oldMode,
+        newMode,
+        oldReference: payment.reference,
+        newReference,
+        reason,
+        requestedByUserId: actor.userId,
+        requestedByName: actor.displayName,
+      },
+    });
+    await createAuditLog({
+      tx, actor, action: AUDIT_ACTION.CREATE, entity: AUDIT_ENTITY.PAYMENT, entityId: payment.id,
+      oldValues: { amount: money(payment.amountPaise), paymentDate: oldDate, mode: oldMode, reference: payment.reference },
+      newValues: { amount: money(newAmountPaise), paymentDate: normalizeDateOnly(newPaymentDate), mode: newMode, reference: newReference },
+      metadata: { change: "payment_correction_requested", requestId: request.id.toString(), billId, reason },
+    });
+    return { requestId: request.id.toString() };
+  });
+}
+
+/** Admin's queue: pending requests oldest first, or the reviewed history newest first. */
+export async function listPaymentCorrections(actor: AuthActor, view: string) {
+  if (actor.role !== "ADMIN") throw Object.assign(new Error("Only Admin can review payment corrections."), { status: 403 });
+  const history = view === "history";
+  const rows = await prisma.paymentCorrectionRequest.findMany({
+    where: history ? { status: { not: "PENDING" } } : { status: "PENDING" },
+    include: { dealer: { select: { businessName: true } }, bill: true },
+    orderBy: { createdAt: history ? "desc" : "asc" },
+    take: 200,
+  });
+  return rows.map((row) => ({
+    id: row.id.toString(),
+    status: row.status,
+    dealerId: row.dealerId.toString(),
+    dealerName: row.dealer.businessName,
+    bill: {
+      billNumber: row.bill.billNumber ?? "",
+      orderLabel: formatDisplayOrderNumber(row.bill.orderNumber),
+      billDate: normalizeDateOnly(row.bill.billDate) ?? "",
+      billAmount: money(row.bill.billAmountPaise),
+      paidAmount: money(row.bill.paidAmountPaise),
+    },
+    old: { amount: money(row.oldAmountPaise), paymentDate: normalizeDateOnly(row.oldPaymentDate) ?? "", mode: row.oldMode ?? "", reference: row.oldReference ?? "" },
+    next: { amount: money(row.newAmountPaise), paymentDate: normalizeDateOnly(row.newPaymentDate) ?? "", mode: row.newMode, reference: row.newReference ?? "" },
+    reason: row.reason,
+    requestedBy: row.requestedByName,
+    requestedAt: row.createdAt.toISOString(),
+    reviewedBy: row.reviewedByName ?? "",
+    reviewedAt: row.reviewedAt?.toISOString() ?? "",
+    reviewNote: row.reviewNote ?? "",
+  }));
+}
+
+/** Approve (apply) or reject a pending payment correction. */
+export async function reviewPaymentCorrection(actor: AuthActor, body: Record<string, unknown>) {
+  if (actor.role !== "ADMIN") throw Object.assign(new Error("Only Admin can review payment corrections."), { status: 403 });
+  const id = parseBigIntId(body.id, "request id");
+  const approve = body.action === "approve";
+  if (!approve && body.action !== "reject") throw Object.assign(new Error("Choose approve or reject."), { status: 400 });
+  const note = String(body.note ?? "").trim().slice(0, 500) || null;
+  if (!approve && !note) throw Object.assign(new Error("Enter the reason for rejecting."), { status: 400 });
+
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.paymentCorrectionRequest.findUnique({ where: { id }, include: { bill: true, walletTransaction: true } });
+    if (!request) throw Object.assign(new Error("Correction request not found."), { status: 404 });
+    const claimed = await tx.paymentCorrectionRequest.updateMany({
+      where: { id, status: "PENDING" },
+      data: { status: approve ? "APPROVED" : "REJECTED", reviewedByUserId: actor.userId, reviewedByName: actor.displayName, reviewedAt: new Date(), reviewNote: note },
+    });
+    if (claimed.count === 0) throw Object.assign(new Error("This request was already reviewed."), { status: 409 });
+
+    const audit = { tx, actor, entity: AUDIT_ENTITY.PAYMENT, entityId: request.walletTransactionId };
+    if (!approve) {
+      await createAuditLog({ ...audit, action: AUDIT_ACTION.REJECT, metadata: { change: "payment_correction_rejected", requestId: id.toString(), note } });
+      return { status: "REJECTED" as const };
+    }
+
+    const { bill, walletTransaction: payment } = request;
+    if (payment.amountPaise !== request.oldAmountPaise) {
+      throw Object.assign(new Error("The payment changed after this request was raised. Reject it and ask the accountant for a new one."), { status: 409 });
+    }
+
+    const billPayments = await tx.walletTransaction.findMany({ where: { dealerId: bill.dealerId, ...ledgerPaymentsOnBill(bill.id) }, select: { id: true, amountPaise: true, metadata: true } });
+    const settled = await tx.walletSettlementApplication.aggregate({ where: { billId: bill.id }, _sum: { amountPaise: true } });
+    const sourcesPaise = billPayments.reduce((sum, row) => sum + row.amountPaise, settled._sum.amountPaise ?? BigInt(0));
+    const paidAmountPaise = correctedPaidPaise(bill, sourcesPaise, request.oldAmountPaise, request.newAmountPaise);
+
+    // The bill's last payment date: the latest of its payments, with this one's corrected date.
+    const oldDate = normalizeDateOnly(request.oldPaymentDate) ?? null;
+    const newDate = normalizeDateOnly(request.newPaymentDate) as string;
+    let lastPaymentDate = bill.lastPaymentDate;
+    if (oldDate !== newDate) {
+      const dates = billPayments.filter((row) => row.id !== payment.id).flatMap((row) => metaDate(jsonObject(row.metadata).paymentDate) ?? []);
+      const current = normalizeDateOnly(bill.lastPaymentDate);
+      if (current && current !== oldDate) dates.push(current);
+      dates.push(newDate);
+      lastPaymentDate = new Date(`${dates.sort()[dates.length - 1]}T00:00:00.000Z`);
+    }
+
+    const from = { amount: money(request.oldAmountPaise), paymentDate: oldDate, mode: request.oldMode, reference: request.oldReference };
+    const to = { amount: money(request.newAmountPaise), paymentDate: newDate, mode: request.newMode, reference: request.newReference };
+    const meta = jsonObject(payment.metadata);
+    const amountNote = request.oldAmountPaise !== request.newAmountPaise ? ` ${from.amount} -> ${to.amount}` : "";
+    const paymentUpdate = await tx.walletTransaction.updateMany({
+      where: { id: payment.id, amountPaise: request.oldAmountPaise },
+      data: {
+        amountPaise: request.newAmountPaise,
+        // Same fallbacks recordLedgerPayment uses when the reference is blank.
+        reference: request.newReference || bill.orderNumber || null,
+        note: `${payment.note ?? ""} [corrected${amountNote} on ${new Date().toISOString().slice(0, 10)}]`.trim(),
+        metadata: {
+          ...meta,
+          paymentDate: newDate,
+          paymentMode: request.newMode,
+          creditNote: request.newMode === "Credit Note",
+          orderNumber: bill.orderNumber || request.newReference || null,
+          corrections: [...(Array.isArray(meta.corrections) ? meta.corrections : []), { requestId: id.toString(), approvedBy: actor.displayName, approvedAt: new Date().toISOString(), from, to }],
+        } as Prisma.InputJsonValue,
+      },
+    });
+    const billUpdate = await tx.ledgerBill.updateMany({
+      where: { id: bill.id, paidAmountPaise: bill.paidAmountPaise, billAmountPaise: bill.billAmountPaise },
+      data: { paidAmountPaise, lastPaymentDate },
+    });
+    if (paymentUpdate.count !== 1 || billUpdate.count !== 1) {
+      throw Object.assign(new Error("The payment or bill changed while approving. Reload and try again."), { status: 409 });
+    }
+    await createAuditLog({
+      ...audit, action: AUDIT_ACTION.APPROVE,
+      oldValues: { ...from, billPaid: money(bill.paidAmountPaise) },
+      newValues: { ...to, billPaid: money(paidAmountPaise) },
+      metadata: { change: "payment_correction_approved", requestId: id.toString(), billId: bill.id.toString(), billNumber: bill.billNumber, reason: request.reason, note },
+    });
+    return { status: "APPROVED" as const, billPaid: money(paidAmountPaise) };
   });
 }

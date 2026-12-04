@@ -4,7 +4,7 @@ import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from '
 import axios from 'axios'
 import { useQuery } from '@tanstack/react-query'
 import { invoiceLink } from '@/lib/invoiceLink'
-import { CreditCard, FilePlus, FileText, Loader2, Pencil, Plus, X } from 'lucide-react'
+import { CreditCard, FilePlus, FileText, Loader2, Pencil, Plus, RotateCcw, X } from 'lucide-react'
 import DateInput from '@/components/ui/date-input'
 import { showToast } from '@/components/ui/toast'
 import type { DispatchTrackingOrder } from '@/lib/dispatchTracking'
@@ -46,6 +46,17 @@ export type CreditSnapshot = {
   remaining: number | null
   isOverdue: boolean
 } | null
+
+/** A payment recorded against a bill, as GET /api/ledger/[dealerId]/payment-corrections returns it. */
+type BillPayment = {
+  id: string
+  amount: number
+  paymentDate: string
+  mode: string
+  reference: string
+  recordedBy: string
+  correction: { status: 'PENDING' | 'APPROVED' | 'REJECTED'; amount: number; reviewedBy: string; reviewNote: string } | null
+}
 
 // 'Credit Note' settles the bill without money changing hands (discount,
 // rate difference, return...); the dealer sees it as a debit note.
@@ -367,7 +378,7 @@ export default function DealerBillsPanel({
   /** Fires after an invoice that covers a prefilled shipment is saved. */
   onInvoiceSaved?: () => void
 }) {
-  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'debitNote'>(null)
+  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'debitNote' | 'correction'>(null)
   const [busy, setBusy] = useState(false)
   const [orderWithoutDispatch, setOrderWithoutDispatch] = useState<string | null>(null)
   const [invoiceShipmentIds, setInvoiceShipmentIds] = useState<string[]>([])
@@ -386,6 +397,9 @@ export default function DealerBillsPanel({
   const [extendBillIds, setExtendBillIds] = useState<string[]>([])
   const [debitNoteBill, setDebitNoteBill] = useState<LedgerBill | null>(null)
   const [debitNote, setDebitNote] = useState({ amount: '', reason: '' })
+  const [correctionBill, setCorrectionBill] = useState<LedgerBill | null>(null)
+  const [billPayments, setBillPayments] = useState<BillPayment[] | null>(null)
+  const [correction, setCorrection] = useState({ paymentId: '', amount: '', mode: 'NEFT', date: '', reference: '', reason: '' })
 
   const creditDays = credit?.creditDays ?? 0
   const isCreditDealer = credit !== null
@@ -413,6 +427,7 @@ export default function DealerBillsPanel({
     setModal(null)
     setPaymentBill(null)
     setDebitNoteBill(null)
+    setCorrectionBill(null)
     setExtendValue('')
     setExtendNote('')
     setExtendBillIds([])
@@ -570,6 +585,49 @@ export default function DealerBillsPanel({
       await axios.patch(`/api/ledger/${encodeURIComponent(dealerId)}`, { billId: debitNoteBill.id, debitNote: amount, reason: debitNote.reason.trim() })
       showToast('success', amount > 0 ? 'Debit note saved' : 'Debit note removed')
     }, 'Could not save debit note')
+  }
+
+  const pickPayment = (row: BillPayment) =>
+    setCorrection((prev) => ({ ...prev, paymentId: row.id, amount: String(row.amount), mode: row.mode || 'NEFT', date: row.paymentDate, reference: row.reference }))
+
+  const openCorrection = async (bill: LedgerBill) => {
+    setCorrectionBill(bill)
+    setBillPayments(null)
+    setCorrection({ paymentId: '', amount: '', mode: 'NEFT', date: '', reference: '', reason: '' })
+    setModal('correction')
+    try {
+      const res = await axios.get(`/api/ledger/${encodeURIComponent(dealerId)}/payment-corrections`, { params: { billId: bill.id } })
+      const rows: BillPayment[] = res.data?.data || []
+      setBillPayments(rows)
+      const first = rows.find((row) => row.correction?.status !== 'PENDING')
+      if (first) pickPayment(first)
+    } catch (error) {
+      setBillPayments([])
+      showToast('error', axios.isAxiosError(error) ? error.response?.data?.message || 'Could not load payments' : 'Could not load payments')
+    }
+  }
+
+  const submitCorrection = (event: FormEvent) => {
+    event.preventDefault()
+    if (!correction.paymentId) {
+      showToast('error', 'Select the payment to correct')
+      return
+    }
+    if (!(Number(correction.amount) > 0) || !correction.date || !correction.reason.trim()) {
+      showToast('error', 'Enter the correct amount, date and the reason')
+      return
+    }
+    run(async () => {
+      await axios.post(`/api/ledger/${encodeURIComponent(dealerId)}/payment-corrections`, {
+        paymentId: correction.paymentId,
+        amount: Number(correction.amount),
+        paymentDate: correction.date,
+        paymentMode: correction.mode,
+        reference: correction.reference.trim(),
+        reason: correction.reason.trim(),
+      })
+      showToast('success', 'Sent to Admin for approval. The ledger changes once it is approved.')
+    }, 'Could not send the correction')
   }
 
   const unpaidBills = bills.filter((bill) => bill.billAmount > bill.paidAmount)
@@ -743,6 +801,15 @@ export default function DealerBillsPanel({
                             >
                               <CreditCard className="h-3.5 w-3.5" /> Add Payment
                             </button>
+                            <button
+                              type="button"
+                              disabled={bill.paidAmount === 0}
+                              onClick={() => void openCorrection(bill)}
+                              title="Fix a wrongly entered payment; Admin approves before the ledger changes"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" /> Correct Payment
+                            </button>
                           </div>
                         )}
                       </td>
@@ -856,6 +923,72 @@ export default function DealerBillsPanel({
               <input value={payment.reference} onChange={(event) => setPayment((prev) => ({ ...prev, reference: event.target.value }))} className={inputClass} required={payment.mode === 'Credit Note'} />
             </label>
             <Actions onCancel={close} busy={busy} label="add Payment" tone="emerald" />
+          </form>
+        </Modal>
+      )}
+
+      {modal === 'correction' && correctionBill && (
+        <Modal title="Correct Payment" onClose={close}>
+          <form onSubmit={submitCorrection} className="space-y-4">
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              Invoice {correctionBill.billNumber ? `#${correctionBill.billNumber} ` : ''}for order {billOrders(correctionBill) || '-'} · Paid {formatAmount(correctionBill.paidAmount)} of {formatAmount(correctionBill.billAmount)}.
+              Admin approves the correction before the ledger changes.
+            </div>
+            <div>
+              <span className={labelClass}>Payment to correct</span>
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-gray-300">
+                {billPayments === null && <div className="px-3 py-4 text-sm text-gray-400">Loading payments…</div>}
+                {billPayments?.length === 0 && <div className="px-3 py-4 text-sm text-gray-400">No app payment on this invoice to correct.</div>}
+                {billPayments?.map((row) => {
+                  const pending = row.correction?.status === 'PENDING'
+                  return (
+                    <label key={row.id} className={`flex items-start gap-3 border-b border-gray-100 px-3 py-2 text-sm last:border-b-0 ${pending ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-gray-50'}`}>
+                      <input type="radio" name="payment" disabled={pending} checked={correction.paymentId === row.id} onChange={() => pickPayment(row)} className="mt-1 h-4 w-4 text-brand-600" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold text-gray-900">{formatAmount(row.amount)} · {row.mode || '-'}</span>
+                        <span className="block truncate text-xs text-gray-500">{row.paymentDate ? formatDate(new Date(`${row.paymentDate}T00:00:00`)) : '-'}{row.reference ? ` · ${row.reference}` : ''}{row.recordedBy ? ` · by ${row.recordedBy}` : ''}</span>
+                        {row.correction && (
+                          <span className={`block text-xs font-medium ${pending ? 'text-amber-700' : row.correction.status === 'APPROVED' ? 'text-emerald-700' : 'text-red-600'}`}>
+                            {pending
+                              ? `Correction to ${formatAmount(row.correction.amount)} awaiting Admin`
+                              : `Last correction ${row.correction.status.toLowerCase()}${row.correction.reviewedBy ? ` by ${row.correction.reviewedBy}` : ''}${row.correction.reviewNote ? `: ${row.correction.reviewNote}` : ''}`}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+            {correction.paymentId && (
+              <>
+                <label className="block">
+                  <span className={labelClass}>Correct amount</span>
+                  <input type="number" min="0.01" step="0.01" value={correction.amount} onChange={(event) => setCorrection((prev) => ({ ...prev, amount: event.target.value }))} className={inputClass} required />
+                </label>
+                <div className="grid grid-cols-2 gap-4">
+                  <label className="block">
+                    <span className={labelClass}>Mode</span>
+                    <select value={correction.mode} onChange={(event) => setCorrection((prev) => ({ ...prev, mode: event.target.value }))} className={inputClass}>
+                      {Array.from(new Set([...PAYMENT_MODES, correction.mode])).map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className={labelClass}>Date</span>
+                    <DateInput value={correction.date} onChange={(event) => setCorrection((prev) => ({ ...prev, date: event.target.value }))} className={inputClass} />
+                  </label>
+                </div>
+                <label className="block">
+                  <span className={labelClass}>Reference</span>
+                  <input value={correction.reference} onChange={(event) => setCorrection((prev) => ({ ...prev, reference: event.target.value }))} maxLength={200} className={inputClass} />
+                </label>
+                <label className="block">
+                  <span className={labelClass}>Reason for the correction</span>
+                  <input value={correction.reason} onChange={(event) => setCorrection((prev) => ({ ...prev, reason: event.target.value }))} maxLength={500} className={inputClass} required placeholder="Explain why this payment needs correcting" />
+                </label>
+              </>
+            )}
+            <Actions onCancel={close} busy={busy} label="Send for Approval" />
           </form>
         </Modal>
       )}

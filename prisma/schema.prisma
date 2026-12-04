@@ -444,6 +444,7 @@ model DealerProfile {
   agentRequests          AgentRequest[]
   agentDrafts            AgentDraft[]
   termsSignatures        TermsSignature[]
+  paymentCorrections     PaymentCorrectionRequest[]
 
   @@index([deletedAt])
   @@index([region])
@@ -836,6 +837,7 @@ model LedgerBill {
   settlementApplications WalletSettlementApplication[]
   // The shipments this bill invoiced; Dispatch Tracking reads billed from here.
   shipments              OrderShipment[]
+  paymentCorrections     PaymentCorrectionRequest[]
 
   // No unique on orderNumber: a partially dispatched order is invoiced once per
   // dispatch, each bill with its own credit-days clock.
@@ -1020,6 +1022,7 @@ model WalletTransaction {
 
   settlementApplication WalletSettlementApplication?
   fundRequest           DealerFundRequest?
+  paymentCorrections    PaymentCorrectionRequest[]
 
   @@index([dealerId, createdAt])
   @@index([orderId])
@@ -1055,6 +1058,54 @@ model WalletSettlement {
   @@index([dealerId, status])
   @@index([status, createdAt])
   @@map("wallet_settlements")
+}
+
+enum PaymentCorrectionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// An accountant's fix to a payment recorded against a bill (wrong amount, date,
+// mode or reference). Nothing changes until an Admin approves; approval rewrites
+// the payment row and the bill's paid amount together (see ledgerSystem.ts).
+model PaymentCorrectionRequest {
+  id BigInt @id @default(autoincrement())
+
+  dealerId            BigInt @map("dealer_id")
+  billId              BigInt @map("bill_id")
+  walletTransactionId BigInt @map("wallet_transaction_id")
+
+  status PaymentCorrectionStatus @default(PENDING)
+
+  // The payment as the accountant saw it; approval is refused if it moved since.
+  oldAmountPaise BigInt    @map("old_amount_paise")
+  newAmountPaise BigInt    @map("new_amount_paise")
+  oldPaymentDate DateTime? @map("old_payment_date") @db.Date
+  newPaymentDate DateTime  @map("new_payment_date") @db.Date
+  oldMode        String?   @map("old_mode")
+  newMode        String    @map("new_mode")
+  oldReference   String?   @map("old_reference")
+  newReference   String?   @map("new_reference")
+  reason         String    @db.Text
+
+  requestedByUserId BigInt    @map("requested_by_user_id")
+  requestedByName   String    @map("requested_by_name")
+  reviewedByUserId  BigInt?   @map("reviewed_by_user_id")
+  reviewedByName    String?   @map("reviewed_by_name")
+  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewNote        String?   @map("review_note") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealer            DealerProfile     @relation(fields: [dealerId], references: [id], onDelete: Cascade)
+  bill              LedgerBill        @relation(fields: [billId], references: [id], onDelete: Cascade)
+  walletTransaction WalletTransaction @relation(fields: [walletTransactionId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([walletTransactionId])
+  @@map("payment_correction_requests")
 }
 
 model WalletSettlementApplication {
