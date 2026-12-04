@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminDetailResponse, adminMutationResponse } from "@/server/admin/admin-response";
 import { AdminRouteError, adminErrorResponse } from "@/server/admin/admin-errors";
-import { cloudinary, uploadImage } from "@/lib/cloudinary";
+import { cloudinary, destroyProfileImage, uploadImage } from "@/lib/cloudinary";
 import { auditAdminAction, requireAdmin, requestIdFrom } from "@/server/admin/admin-route";
 import { getAdminProfile, updateAdminProfile } from "@/server/modules/admin/profile/profile.service";
 import { parseAdminProfileUpdate } from "@/server/modules/admin/profile/profile.schemas";
@@ -45,8 +45,10 @@ export async function POST(request: NextRequest) {
       throw error?.status === 400 ? new AdminRouteError("INVALID_REQUEST", error.message) : error;
     });
     uploadedPublicId = uploaded.public_id;
-    // ponytail: previous image stays in Cloudinary; store its public id if orphan cleanup matters.
+    const previous = (await getAdminProfile(actor)).imageUrl;
     const data = await updateAdminProfile(actor, { imageUrl: uploaded.secure_url }, { requestId: requestIdFrom(request) });
+    uploadedPublicId = null; // saved: from here on the new file must survive any error
+    await destroyProfileImage(previous);
     return NextResponse.json(adminMutationResponse("Profile image updated", data), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (uploadedPublicId) await cloudinary.uploader.destroy(uploadedPublicId).catch(() => undefined);

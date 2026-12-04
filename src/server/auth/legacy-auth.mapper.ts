@@ -20,6 +20,7 @@ export function mapAdminProfile(user: UserLike, profile: AdminProfile) {
     ADMIN_EMAIL: user.email,
     ADMIN_PHONE: valueOrEmpty(profile.phone),
     ADMIN_IMAGE: valueOrEmpty(profile.imageUrl),
+    image: valueOrEmpty(profile.imageUrl),
     role: "admin",
   });
 }
@@ -32,11 +33,12 @@ export function mapAccountantProfile(user: UserLike, profile: AccountantProfile)
     email: user.email,
     phone: "",
     designation: valueOrEmpty(profile.designation),
+    image: valueOrEmpty(profile.imageUrl),
     role: "accountant",
   });
 }
 
-export function mapStaffProfile(user: UserLike, profile: Pick<StaffProfile, "id" | "displayName" | "designation" | "location" | "staffRoleType" | "salesRegion">) {
+export function mapStaffProfile(user: UserLike, profile: Pick<StaffProfile, "id" | "displayName" | "designation" | "imageUrl" | "location" | "staffRoleType" | "salesRegion">) {
   const staffRoleType = profile.staffRoleType ?? (user.role === "STAFF" ? "1" : user.role);
   return sanitizeLegacyProfile({
     staff_id: profile.id.toString(),
@@ -48,6 +50,7 @@ export function mapStaffProfile(user: UserLike, profile: Pick<StaffProfile, "id"
     sales_region: valueOrEmpty(profile.salesRegion),
     salesRegion: valueOrEmpty(profile.salesRegion),
     passwordUpdatedAt: user.passwordUpdatedAt?.toISOString() ?? "",
+    image: valueOrEmpty(profile.imageUrl),
     role: "staff",
   });
 }
@@ -70,6 +73,7 @@ export function mapDealerProfile(user: UserLike, profile: DealerProfile) {
     termsAcceptedAt: profile.termsAcceptedAt?.toISOString() ?? "",
     termsActive: profile.termsActive,
     passwordUpdatedAt: user.passwordUpdatedAt?.toISOString() ?? "",
+    image: valueOrEmpty(profile.imageUrl),
     role: "dealer",
   });
 }
@@ -77,7 +81,7 @@ export function mapDealerProfile(user: UserLike, profile: DealerProfile) {
 export function mapPostgresUserToLegacyProfile(user: User & {
   adminProfile?: AdminProfile | null;
   accountantProfile?: AccountantProfile | null;
-  staffProfile?: Pick<StaffProfile, "id" | "displayName" | "designation" | "location" | "staffRoleType" | "salesRegion"> | null;
+  staffProfile?: Pick<StaffProfile, "id" | "displayName" | "designation" | "imageUrl" | "location" | "staffRoleType" | "salesRegion"> | null;
   dealerProfile?: DealerProfile | null;
 }) {
   switch (user.role as AuthRole) {

@@ -29,7 +29,7 @@ type SidebarUser = {
   staff_name?: string;
   staff_email?: string;
   staff_roletype?: string;
-  ADMIN_IMAGE?: string;
+  image?: string;
   authRole?: string;
 };
 
@@ -40,16 +40,6 @@ const NAV: Record<AppRole, NavItem[]> = {
   admin: [
     { section: "Overview",    label: "Dashboard",          href: "/dashboard/admin",                                 icon: <LayoutDashboard size={15} /> },
     {                         label: "Profile",            href: "/dashboard/admin/profile",                         icon: <SquareUser size={15} />      },
-    { section: "Dealers",     label: "Dealer List",        href: "/dashboard/admin/dealer/DealerList",               icon: <Users size={15} />           },
-    {                         label: "Dealer Ledger",       href: "/dashboard/admin/ledger",                          icon: <BookOpen size={15} />        },
-    // {                         label: "Add Dealer",          href: "/dashboard/admin/dealer/AddDealerForm",            icon: <UserRoundPlus size={15} />   },
-    {                         label: "Dealer Requests",     href: "/dashboard/admin/dealer/requests",                 icon: <Receipt size={15} />, badgeKey: "dealerRequests" },
-    {                         label: "Terms Acceptance",    href: "/dashboard/admin/terms-acceptance",                icon: <FileText size={15} />        },
-    { section: "Staff",       label: "Staff List",         href: "/dashboard/admin/staff/stafflist",                 icon: <Users size={15} />           },
-    {                         label: "Manage Regions",     href: "/dashboard/admin/manage-regions",                 icon: <MapPinned size={15} />       },
-   // {                         label: "Add Staff",           href: "/dashboard/admin/staff/addstaff",                  icon: <SquareUser size={15} />      },
-    { section: "Products",    label: "Products",           href: "/Pages/products",                                  icon: <Package size={15} />         },
-   // {                         label: "Add Product",         href: "/Pages/products/addproducts",                      icon: <Plus size={15} />            },
     { section: "Orders",      label: "Order List",         href: "/orders",                           icon: <ClipboardList size={15} />   },
    // {                         label: "Pending Orders",      href: "/Pages/Ordermanagement/outstandingorders",         icon: <ClipboardList size={15} />, badgeKey: "pendingOrders" },
     {                         label: "Pending Products",    href: "/dashboard/admin/pending-products",                icon: <Package size={15} />         },
@@ -57,13 +47,23 @@ const NAV: Record<AppRole, NavItem[]> = {
     {                         label: "Fund Requests",       href: "/dashboard/admin/fund-requests",                 icon: <Wallet size={15} />, badgeKey: "fundRequests" },
     {                         label: "Payment Corrections", href: "/dashboard/admin/payment-corrections",           icon: <Wallet size={15} />, badgeKey: "paymentCorrections" },
     {                         label: "Courier Services",    href: "/dashboard/admin/couriers",                        icon: <Truck size={15} />           },
+    { section: "Dealers",     label: "Dealer List",        href: "/dashboard/admin/dealer/DealerList",               icon: <Users size={15} />           },
+    {                         label: "Dealer Ledger",       href: "/dashboard/admin/ledger",                          icon: <BookOpen size={15} />        },
+    // {                         label: "Add Dealer",          href: "/dashboard/admin/dealer/AddDealerForm",            icon: <UserRoundPlus size={15} />   },
+    {                         label: "Dealer Requests",     href: "/dashboard/admin/dealer/requests",                 icon: <Receipt size={15} />, badgeKey: "dealerRequests" },
+    {                         label: "Terms Acceptance",    href: "/dashboard/admin/terms-acceptance",                icon: <FileText size={15} />        },
+    { section: "Forms",       label: "Filter Requirement Forms", href: "/dashboard/admin/forms",                    icon: <FileText size={15} />        },
+    { section: "Products",    label: "Products",           href: "/Pages/products",                                  icon: <Package size={15} />         },
+   // {                         label: "Add Product",         href: "/Pages/products/addproducts",                      icon: <Plus size={15} />            },
+    { section: "Reports",     label: "Dealer Category Report", href: "/dashboard/admin/reports/dealer-category",     icon: <TrendingUp size={15} />      },
+    {                         label: "Product Insights",   href: "/dashboard/admin/reports/product-insights",       icon: <Package size={15} />         },
+    { section: "Staff",       label: "Staff List",         href: "/dashboard/admin/staff/stafflist",                 icon: <Users size={15} />           },
+    {                         label: "Manage Regions",     href: "/dashboard/admin/manage-regions",                 icon: <MapPinned size={15} />       },
+   // {                         label: "Add Staff",           href: "/dashboard/admin/staff/addstaff",                  icon: <SquareUser size={15} />      },
+    { section: "Accountants", label: "Manage Accountants", href: "/dashboard/admin/manageAccountants/add-account",   icon: <ShieldCheck size={15} />     },
     { section: "Content",     label: "Slider Images",      href: "/dashboard/admin/slider",                          icon: <Images size={15} />          },
     {                         label: "Hot Items",           href: "/dashboard/admin/hot-items",                       icon: <Images size={15} />          },
     {                         label: "Today's Sale",        href: "/dashboard/admin/todays-sale",                     icon: <Percent size={15} />         },
-    { section: "Forms",       label: "Filter Requirement Forms", href: "/dashboard/admin/forms",                    icon: <FileText size={15} />        },
-    { section: "Reports",     label: "Dealer Category Report", href: "/dashboard/admin/reports/dealer-category",     icon: <TrendingUp size={15} />      },
-    {                         label: "Product Insights",   href: "/dashboard/admin/reports/product-insights",       icon: <Package size={15} />         },
-    { section: "Accountants", label: "Manage Accountants", href: "/dashboard/admin/manageAccountants/add-account",   icon: <ShieldCheck size={15} />     },
     { section: "Rewards",     label: "Dealer Rewards",     href: "/dashboard/admin/rewards",                         icon: <Gift size={15} />            },
     { section: "System",      label: "Audit Logs",         href: "/dashboard/admin/audit-logs",                      icon: <ScrollText size={15} />      },
   ],
@@ -606,7 +606,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
           </button>
           <div className="sb-avatar">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            {!mounted ? "…" : <img src={user?.ADMIN_IMAGE || "/image.png"} alt="" />}
+            {!mounted ? "…" : <img src={user?.image || "/image.png"} alt="" />}
           </div>
           <div className="sb-usertext">
             <div className="sb-uname">

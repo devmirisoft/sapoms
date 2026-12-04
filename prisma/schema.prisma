@@ -320,6 +320,7 @@ model AccountantProfile {
   userId      BigInt  @unique @map("user_id")
   displayName String  @map("display_name")
   designation String?
+  imageUrl    String? @map("image_url")
 
   user User @relation(fields: [userId], references: [id])
 
@@ -333,6 +334,7 @@ model StaffProfile {
   parentAsmId    BigInt? @map("parent_asm_id")
   displayName    String  @map("display_name")
   designation    String?
+  imageUrl       String?   @map("image_url")
   location       String?
   mobileNo       String?   @map("mobile_no")
   alternateNo    String?   @map("alternate_no")

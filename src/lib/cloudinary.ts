@@ -19,6 +19,20 @@ cloudinary.config({
 export { cloudinary };
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
+// Public id of one of our own uploaded profile pictures, from its delivery URL; null for anything
+// else (empty, external links, other folders), so cleanup never touches files it didn't create.
+export function profileImagePublicId(url: string | null | undefined) {
+  const cloud = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const match = url?.match(/^https?:\/\/res\.cloudinary\.com\/([^/]+)\/image\/upload\/(?:v\d+\/)?(sapoms\/profile\/[^/]+?)\.\w+$/);
+  return match && match[1] === cloud ? match[2] : null;
+}
+
+// Best effort: a failed delete leaves an orphan behind but never fails the upload that replaced it.
+export async function destroyProfileImage(url: string | null | undefined) {
+  const publicId = profileImagePublicId(url);
+  if (publicId) await cloudinary.uploader.destroy(publicId).catch((error) => console.error("[cloudinary] old profile image not deleted", publicId, error));
+}
+
 // Validation errors carry status 400 so routes can tell them from upload failures.
 export async function uploadImage(file: File, folder: string) {
   if (!file.type.startsWith("image/")) throw Object.assign(new Error("Only image uploads are allowed"), { status: 400 });
