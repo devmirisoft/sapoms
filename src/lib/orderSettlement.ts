@@ -19,6 +19,7 @@ export type OrderSettlementBill = {
   billAmountPaise: bigint | number | string;
   paidAmountPaise: bigint | number | string;
   debitNotePaise?: bigint | number | string | null;
+  creditNotePaise?: bigint | number | string | null;
   lastPaymentDate?: Date | string | null;
 };
 
@@ -56,11 +57,13 @@ export function summarizeOrderSettlement(
   const paidPaise = rows.reduce((sum, bill) => sum + toBigInt(bill.paidAmountPaise), BigInt(0));
   const debitNotePaise = rows.reduce((sum, bill) => sum + toBigInt(bill.debitNotePaise), BigInt(0));
 
+  const creditNotePaise = rows.reduce((sum, bill) => sum + toBigInt(bill.creditNotePaise), BigInt(0));
+
   // Prefer the order's own payable as the denominator: a bill can be raised for
-  // part of an order, and "settled" should mean the order is covered. Debit
-  // notes sit on top of the order value (they are already inside billedPaise).
+  // part of an order, and "settled" should mean the order is covered. The
+  // billed total already reflects the adjustments.
   const orderPayablePaise = toBigInt(finalPayableAmountPaise);
-  const totalPaise = orderPayablePaise > BigInt(0) ? orderPayablePaise + debitNotePaise : billedPaise;
+  const totalPaise = orderPayablePaise > BigInt(0) ? orderPayablePaise + debitNotePaise - creditNotePaise : billedPaise;
   const duePaise = totalPaise > paidPaise ? totalPaise - paidPaise : BigInt(0);
 
   const lastPaymentAt = rows
@@ -69,9 +72,10 @@ export function summarizeOrderSettlement(
     .sort()
     .at(-1) ?? null;
 
+  const fullyCredited = creditNotePaise > BigInt(0) && duePaise === BigInt(0);
   const status: OrderSettlementStatus = rows.length === 0
     ? "unbilled"
-    : paidPaise <= BigInt(0)
+    : paidPaise <= BigInt(0) && !fullyCredited
       ? "unpaid"
       : duePaise > BigInt(0)
         ? "part_settled"
@@ -86,6 +90,7 @@ export function summarizeOrderSettlement(
     paidAmount: rupees(paidPaise),
     paidAmountPaise: paidPaise.toString(),
     debitNoteAmount: rupees(debitNotePaise),
+    creditNoteAmount: rupees(creditNotePaise),
     dueAmount: rupees(duePaise),
     dueAmountPaise: duePaise.toString(),
     lastPaymentAt,

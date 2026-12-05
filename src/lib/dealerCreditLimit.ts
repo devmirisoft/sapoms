@@ -5,7 +5,7 @@ import type { Prisma } from "@prisma/client";
  * (dealerTerms() === "credit") rather than through a prepaid wallet.
  *
  * Used credit (shown as "Outstanding") is what's owed since the opening balance:
- * every order placed after it (not cancelled or declined) plus debit notes, plus
+ * every order placed after it (not cancelled or declined) plus debit notes, minus credit notes, plus
  * the unpaid opening bills and later bills for earlier orders, minus what the
  * accountant has recorded as paid against bills - so paying a 2k bill frees 2k
  * of limit. On top of dealer.creditLimitPaise sits a temporary pot
@@ -77,7 +77,7 @@ const ZERO = BigInt(0);
 export const OPENING_BALANCE_CUTOFF = new Date("2026-11-01T00:00:00+05:30");
 
 type UsedOrder = { id: bigint; legacyPhpId: string | null; orderNumber: string; orderDate: Date; status: string; finalPayableAmountPaise: bigint };
-type UsedBill = { orderId: bigint | null; orderNumber: string; billDate: Date; billAmountPaise: bigint; paidAmountPaise: bigint; debitNotePaise: bigint };
+type UsedBill = { orderId: bigint | null; orderNumber: string; billDate: Date; billAmountPaise: bigint; paidAmountPaise: bigint; debitNotePaise: bigint; creditNotePaise?: bigint };
 
 /** What a credit dealer owes since the opening balance, before clamping at zero. */
 export function creditOwedPaise(orders: UsedOrder[], bills: UsedBill[]) {
@@ -93,12 +93,12 @@ export function creditOwedPaise(orders: UsedOrder[], bills: UsedBill[]) {
   for (const bill of bills) {
     const opening = bill.orderNumber === "";
     if (!opening && bill.billDate < OPENING_BALANCE_CUTOFF) continue; // inside the opening balance
-    // A counted order already carries the goods, so its bill adds only the debit
-    // note; an opening bill, or a later bill for an earlier order, counts in full.
+    // A counted order already carries the goods, so its bill contributes only the notes and
+    // payments; an opening bill, or a later bill for an earlier order, counts in full.
     // ponytail: a bill mixing earlier and later orders counts as covered, so the
     // earlier orders' share is missed; split by shipment if such bills show up.
     owed += !opening && ordersOf(bill).some(counted)
-      ? bill.debitNotePaise - bill.paidAmountPaise
+      ? bill.debitNotePaise - (bill.creditNotePaise ?? ZERO) - bill.paidAmountPaise
       : bill.billAmountPaise - bill.paidAmountPaise;
   }
   return owed;
@@ -131,7 +131,7 @@ export async function getDealerCreditStatus(client: CreditClient, dealer: Credit
     }),
     client.ledgerBill.findMany({
       where: { dealerId: dealer.id },
-      select: { orderId: true, orderNumber: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, billDate: true, extraCreditDays: true },
+      select: { orderId: true, orderNumber: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true, billDate: true, extraCreditDays: true },
     }),
   ]);
 

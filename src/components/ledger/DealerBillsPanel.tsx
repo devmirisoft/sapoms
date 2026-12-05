@@ -34,6 +34,8 @@ export type LedgerBill = {
   paidAmount: number
   debitNote?: number
   debitNoteReason?: string
+  creditNote?: number
+  creditNoteReason?: string
   lastPaymentDate?: string
   extraCreditDays?: number
 }
@@ -61,6 +63,7 @@ type BillPayment = {
 // 'Credit Note' settles the bill without money changing hands (discount,
 // rate difference, return...); the dealer sees it as a debit note.
 const PAYMENT_MODES = ['Cash', 'Cheque', 'NEFT', 'UPI', 'IMPF', 'Credit Note']
+const paymentModeLabel = (mode: string) => mode === 'Credit Note' ? 'Credit Note (settlement)' : mode
 const today = () => new Date().toISOString().slice(0, 10)
 const inputClass = 'w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-500'
 const labelClass = 'mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500'
@@ -305,8 +308,9 @@ export function EditBillModal({ dealerId, bill, creditDays, onClose, onSaved }: 
         </div>
         <div className="grid grid-cols-2 gap-4">
           <label className="block">
-            <span className={labelClass}>Invoice amount <span className="normal-case italic text-gray-400">(GST incl.)</span></span>
-            <input type="number" min={bill.paidAmount > 0 ? bill.paidAmount : 0.01} step="0.01" value={form.amount} onChange={set('amount')} className={inputClass} required />
+            <span className={labelClass}>{bill.creditNote ? 'Adjusted invoice amount' : 'Invoice amount'} <span className="normal-case italic text-gray-400">(GST incl.)</span></span>
+            <input type="number" min={bill.creditNote ? Math.max(bill.paidAmount, bill.debitNote ?? 0) : Math.max(bill.paidAmount, 0.01)} step="0.01" value={form.amount} onChange={set('amount')} className={inputClass} required />
+            {!!bill.creditNote && <span className="mt-1 block text-xs text-gray-500">After {formatAmount(bill.creditNote)} credit note</span>}
           </label>
           <label className="block">
             <span className={labelClass}>GST %</span>
@@ -378,7 +382,7 @@ export default function DealerBillsPanel({
   /** Fires after an invoice that covers a prefilled shipment is saved. */
   onInvoiceSaved?: () => void
 }) {
-  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'debitNote' | 'correction'>(null)
+  const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'creditNote' | 'correction'>(null)
   const [busy, setBusy] = useState(false)
   const [orderWithoutDispatch, setOrderWithoutDispatch] = useState<string | null>(null)
   const [invoiceShipmentIds, setInvoiceShipmentIds] = useState<string[]>([])
@@ -395,8 +399,8 @@ export default function DealerBillsPanel({
   const [extendValue, setExtendValue] = useState('')
   const [extendNote, setExtendNote] = useState('')
   const [extendBillIds, setExtendBillIds] = useState<string[]>([])
-  const [debitNoteBill, setDebitNoteBill] = useState<LedgerBill | null>(null)
-  const [debitNote, setDebitNote] = useState({ amount: '', reason: '' })
+  const [creditNoteBill, setCreditNoteBill] = useState<LedgerBill | null>(null)
+  const [creditNote, setCreditNote] = useState({ amount: '', reason: '' })
   const [correctionBill, setCorrectionBill] = useState<LedgerBill | null>(null)
   const [billPayments, setBillPayments] = useState<BillPayment[] | null>(null)
   const [correction, setCorrection] = useState({ paymentId: '', amount: '', mode: 'NEFT', date: '', reference: '', reason: '' })
@@ -426,7 +430,7 @@ export default function DealerBillsPanel({
   const close = () => {
     setModal(null)
     setPaymentBill(null)
-    setDebitNoteBill(null)
+    setCreditNoteBill(null)
     setCorrectionBill(null)
     setExtendValue('')
     setExtendNote('')
@@ -573,18 +577,18 @@ export default function DealerBillsPanel({
     }, 'Could not remove extension')
   }
 
-  const submitDebitNote = (event: FormEvent) => {
+  const submitCreditNote = (event: FormEvent) => {
     event.preventDefault()
-    if (!debitNoteBill) return
-    const amount = Number(debitNote.amount)
-    if (!(amount >= 0) || debitNote.amount === '') {
-      showToast('error', 'Enter the debit note amount (0 removes it)')
+    if (!creditNoteBill) return
+    const amount = Number(creditNote.amount)
+    if (!(amount >= 0) || creditNote.amount === '') {
+      showToast('error', 'Enter the credit note amount (0 removes it)')
       return
     }
     run(async () => {
-      await axios.patch(`/api/ledger/${encodeURIComponent(dealerId)}`, { billId: debitNoteBill.id, debitNote: amount, reason: debitNote.reason.trim() })
-      showToast('success', amount > 0 ? 'Debit note saved' : 'Debit note removed')
-    }, 'Could not save debit note')
+      await axios.patch(`/api/ledger/${encodeURIComponent(dealerId)}`, { billId: creditNoteBill.id, creditNote: amount, reason: creditNote.reason.trim() })
+      showToast('success', amount > 0 ? 'Credit note saved' : 'Credit note removed')
+    }, 'Could not save credit note')
   }
 
   const pickPayment = (row: BillPayment) =>
@@ -722,6 +726,12 @@ export default function DealerBillsPanel({
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-brand-600">{billOrders(bill)}</td>
                       <td className="px-4 py-3">
                         <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>
+                        {!!bill.creditNote && (
+                          <div className="text-xs text-gray-500">
+                            Original invoice {formatAmount(bill.billAmount + bill.creditNote - (bill.debitNote ?? 0))}
+                            <div title={bill.creditNoteReason || undefined}>Credit note -{formatAmount(bill.creditNote)}</div>
+                          </div>
+                        )}
                         {bill.billNumber && <div className="font-mono text-xs text-gray-700">#{bill.billNumber}</div>}
                         <div className="text-xs text-gray-500">Paid {formatAmount(bill.paidAmount)}</div>
                         {balance > 0 && <div className="text-xs font-semibold text-red-600">Balance {formatAmount(balance)}</div>}
@@ -752,7 +762,7 @@ export default function DealerBillsPanel({
                       </td>
                       <td className="px-4 py-3">
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${balance === 0 ? 'bg-emerald-50 text-emerald-700' : left < 0 || !isCreditDealer ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700'}`}>
-                          {balance === 0 ? 'Paid' : !isCreditDealer ? 'Unpaid' : left < 0 ? `${Math.abs(left)} days overdue` : `${left} days left`}
+                          {balance === 0 ? (bill.creditNote ? 'Settled' : 'Paid') : !isCreditDealer ? 'Unpaid' : left < 0 ? `${Math.abs(left)} days overdue` : `${left} days left`}
                         </span>
                       </td>
                       <td className="px-4 py-3">
@@ -781,13 +791,13 @@ export default function DealerBillsPanel({
                             <button
                               type="button"
                               onClick={() => {
-                                setDebitNoteBill(bill)
-                                setDebitNote({ amount: bill.debitNote ? String(bill.debitNote) : '', reason: bill.debitNoteReason || '' })
-                                setModal('debitNote')
+                                setCreditNoteBill(bill)
+                                setCreditNote({ amount: bill.creditNote ? String(bill.creditNote) : '', reason: bill.creditNoteReason || '' })
+                                setModal('creditNote')
                               }}
                               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
                             >
-                              <FilePlus className="h-3.5 w-3.5" /> Debit Note
+                              <FilePlus className="h-3.5 w-3.5" /> Credit Note
                             </button>
                             <button
                               type="button"
@@ -910,7 +920,7 @@ export default function DealerBillsPanel({
               <label className="block">
                 <span className={labelClass}>Mode</span>
                 <select value={payment.mode} onChange={(event) => setPayment((prev) => ({ ...prev, mode: event.target.value }))} className={inputClass}>
-                  {PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                  {PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{paymentModeLabel(mode)}</option>)}
                 </select>
               </label>
               <label className="block">
@@ -918,6 +928,9 @@ export default function DealerBillsPanel({
                 <DateInput value={payment.date} onChange={(event) => setPayment((prev) => ({ ...prev, date: event.target.value }))} className={inputClass} />
               </label>
             </div>
+            {payment.mode === 'Credit Note' && (
+              <p className="text-xs text-gray-600">This records a settlement. Use the invoice Credit Note action to reduce the invoice total.</p>
+            )}
             <label className="block">
               <span className={labelClass}>{payment.mode === 'Credit Note' ? 'Credit note reason' : 'Reference / Notes'}</span>
               <input value={payment.reference} onChange={(event) => setPayment((prev) => ({ ...prev, reference: event.target.value }))} className={inputClass} required={payment.mode === 'Credit Note'} />
@@ -970,7 +983,7 @@ export default function DealerBillsPanel({
                   <label className="block">
                     <span className={labelClass}>Mode</span>
                     <select value={correction.mode} onChange={(event) => setCorrection((prev) => ({ ...prev, mode: event.target.value }))} className={inputClass}>
-                      {Array.from(new Set([...PAYMENT_MODES, correction.mode])).map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                      {Array.from(new Set([...PAYMENT_MODES, correction.mode])).map((mode) => <option key={mode} value={mode}>{paymentModeLabel(mode)}</option>)}
                     </select>
                   </label>
                   <label className="block">
@@ -993,23 +1006,23 @@ export default function DealerBillsPanel({
         </Modal>
       )}
 
-      {modal === 'debitNote' && debitNoteBill && (
-        <Modal title="Debit Note" onClose={close}>
-          <form onSubmit={submitDebitNote} className="space-y-4">
+      {modal === 'creditNote' && creditNoteBill && (
+        <Modal title="Credit Note" onClose={close}>
+          <form onSubmit={submitCreditNote} className="space-y-4">
             <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-              Invoice {debitNoteBill.billNumber ? `#${debitNoteBill.billNumber} ` : ''}for order {billOrders(debitNoteBill)} · {formatAmount(debitNoteBill.billAmount)}
-              {(debitNoteBill.debitNote || 0) > 0 && ` (incl. ${formatAmount(debitNoteBill.debitNote)} debit note)`}
-              . The debit note is added to the invoice amount; set 0 to remove it.
+              <p>Original invoice {formatAmount(creditNoteBill.billAmount + (creditNoteBill.creditNote ?? 0) - (creditNoteBill.debitNote ?? 0))}</p>
+              <p>Adjusted total {formatAmount(creditNoteBill.billAmount)} | Paid {formatAmount(creditNoteBill.paidAmount)}</p>
+              <p>Enter the total credit to deduct. Enter 0 to remove the credit.</p>
             </div>
             <label className="block">
-              <span className={labelClass}>Debit note amount</span>
-              <input type="number" min="0" step="0.01" value={debitNote.amount} onChange={(event) => setDebitNote((prev) => ({ ...prev, amount: event.target.value }))} className={inputClass} required />
+              <span className={labelClass}>Credit note amount</span>
+              <input type="number" min="0" step="0.01" value={creditNote.amount} onChange={(event) => setCreditNote((prev) => ({ ...prev, amount: event.target.value }))} className={inputClass} required />
             </label>
             <label className="block">
               <span className={labelClass}>Reason</span>
-              <input value={debitNote.reason} onChange={(event) => setDebitNote((prev) => ({ ...prev, reason: event.target.value }))} maxLength={500} className={inputClass} required={Number(debitNote.amount) > 0} placeholder="Freight, packing, short payment..." />
+              <input value={creditNote.reason} onChange={(event) => setCreditNote((prev) => ({ ...prev, reason: event.target.value }))} maxLength={500} className={inputClass} required={Number(creditNote.amount) > 0} placeholder="Return, discount, price adjustment..." />
             </label>
-            <Actions onCancel={close} busy={busy} label="Save Debit Note" />
+            <Actions onCancel={close} busy={busy} label="Save Credit Note" />
           </form>
         </Modal>
       )}

@@ -829,6 +829,9 @@ model LedgerBill {
   // right; kept apart only to show it and to add it to the ledger debits.
   debitNotePaise  BigInt    @default(0) @map("debit_note_paise")
   debitNoteReason String?   @map("debit_note_reason") @db.Text
+  // Invoice credit already deducted from billAmountPaise.
+  creditNotePaise  BigInt   @default(0) @map("credit_note_paise")
+  creditNoteReason String?  @map("credit_note_reason") @db.Text
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

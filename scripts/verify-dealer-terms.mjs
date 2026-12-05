@@ -63,7 +63,7 @@ try {
   const { createDealerOrder } = await import('@/lib/dealerOrderCreate');
   const { placeOrderForApprovedDiscount } = await import('@/lib/discountApprovalOrder');
   const { findUnsetTermsDealers, getDealerCreditStatus, UNSET_TERMS_MESSAGE } = await import('@/lib/dealerCreditLimit');
-  const { extendDealerCredit, recordLedgerPayment, setLedgerBillDebitNote } = await import('@/lib/ledgerSystem');
+  const { extendDealerCredit, getCollectiveLedger, getDealerLedger, recordLedgerPayment, setLedgerBillCreditNote, setLedgerBillDebitNote, updateLedgerBill } = await import('@/lib/ledgerSystem');
   const { cancelPostgresOrder } = await import('@/lib/postgresOrderStatus');
   const { fillDealerFields } = await import('@/server/terms-content');
   const { DEFAULT_TERMS_BLOCKS } = await import('@/components/terms/TermsDocument');
@@ -247,6 +247,114 @@ try {
     // 1000 incl. a 200 debit note, 900 paid: removing the note would leave 800 < 900.
     await prisma.ledgerBill.update({ where: { id: bill.id }, data: { debitNotePaise: 20_000n, billAmountPaise: 100_000n } });
     await assert.rejects(setLedgerBillDebitNote(accountantActor, String(CRED.id), { billId: String(bill.id), debitNote: 0 }), /already paid/);
+  });
+
+  await check('invoice credit replaces and removes the deduction across ledger, credit limit, order, and ageing', async () => {
+    const { listUnpaidBills } = await import('@/server/reports/billAgeing');
+    const dealer = await seedDealer('IT Invoice Credit', '9196', { creditDays: 30, creditLimitPaise: 2_000_000n });
+    const order = await prisma.order.create({ data: {
+      dealerId: dealer.id, orderNumber: 'IT-CREDIT-ORDER', orderDate: new Date('2026-11-05'), status: 'PROCESSING',
+      acceptanceStatus: 'ACCEPTED', fulfilmentStatus: 'IN_PROCESS', finalPayableAmountPaise: 1_000_000n,
+    } });
+    const bill = await prisma.ledgerBill.create({ data: {
+      dealerId: dealer.id, orderId: order.id, orderNumber: String(order.id), billNumber: 'IT-CREDIT', billDate: new Date('2026-11-06'),
+      billAmountPaise: 1_000_000n,
+    } });
+    const id = String(dealer.id);
+    const billId = String(bill.id);
+    const note = (creditNote, actor = accountantActor) => setLedgerBillCreditNote(actor, id, {
+      billId, creditNote, reason: 'Goods returned',
+    });
+    await recordLedgerPayment(accountantActor, id, { billId, amount: 3000, paymentMode: 'NEFT' }, 'it-credit-paid');
+    await assert.rejects(note(1000, adminActor), { status: 403 });
+    await assert.rejects(setLedgerBillCreditNote(accountantActor, String(CRED.id), { billId, creditNote: 1000, reason: 'Returned' }), { status: 404 });
+    await assert.rejects(setLedgerBillCreditNote(accountantActor, id, { billId, creditNote: 1000 }), { status: 400 });
+    await assert.rejects(note(null), { status: 400 });
+    await assert.rejects(note(10001), /original invoice/);
+    await assert.rejects(note(7001), /already paid/);
+
+    const first = await note(1000);
+    assert.deepEqual([first.bill.billAmount, first.bill.creditNote, first.bill.paidAmount], [9000, 1000, 3000]);
+    assert.equal((await note(1000)).changed, false);
+    const detail = await getDealerLedger(accountantActor, id);
+    assert.deepEqual(detail.summary, { totalDebit: 9000, totalCredit: 3000, netBalance: 6000 });
+    assert.equal(detail.orders[0].settlement.dueAmount, 6000);
+    const list = (await getCollectiveLedger(accountantActor)).find(row => row.Dealer_Id === id);
+    assert.deepEqual([list.pendingDues, list.netBalance], [6000, 6000]);
+    const terms = await getDealerCreditStatus(prisma, await loadTerms(dealer));
+    assert.deepEqual([terms.usedPaise, terms.remainingPaise], [600_000n, 1_400_000n]);
+    const [aged] = await listUnpaidBills({ id: dealer.id });
+    assert.deepEqual([aged.billAmount, aged.unpaidAmount], [9000, 6000]);
+
+    assert.equal((await note(1500)).bill.billAmount, 8500);
+    const edit = await updateLedgerBill(accountantActor, id, {
+      billId, billAmount: 8700, billNumber: 'IT-CREDIT', billDate: '2026-11-06', reason: 'Revised invoice', keepPdfUrls: [],
+    });
+    assert.deepEqual([edit.bill.billAmount, edit.bill.creditNote], [8700, 1500]);
+    const removed = await note(0);
+    assert.deepEqual([removed.bill.billAmount, removed.bill.paidAmount, removed.bill.creditNote], [10200, 3000, 0]);
+
+    const audit = await prisma.authAuditLog.findMany({ where: { entity: 'INVOICE', entityId: billId } });
+    assert.equal(audit.filter(row => row.metadata?.change === 'credit_note').length, 3);
+    assert.equal(await prisma.walletTransaction.count({ where: { dealerId: dealer.id } }), 1);
+
+    await recordLedgerPayment(accountantActor, id, { billId, amount: 500, paymentMode: 'Credit Note', narration: 'Settlement' }, 'it-credit-settlement-mode');
+    const afterSettlement = (await getDealerLedger(accountantActor, id)).bills[0];
+    assert.deepEqual([afterSettlement.billAmount, afterSettlement.paidAmount], [10200, 3500]);
+  });
+
+  await check('credits preserve existing debit notes and can reduce an unpaid bill to zero', async () => {
+    const bill = await prisma.ledgerBill.create({ data: {
+      dealerId: CRED.id, orderNumber: 'IT-LEGACY-DEBIT', billDate: new Date('2026-11-06'), billAmountPaise: 115_000n,
+      debitNotePaise: 15_000n, debitNoteReason: 'Previous freight charge',
+    } });
+    const credit = (id, amount) => setLedgerBillCreditNote(accountantActor, String(CRED.id), {
+      billId: String(id), creditNote: amount, reason: 'Full credit',
+    });
+    await assert.rejects(credit(bill.id, 1001), /original invoice/);
+    const withDebit = (await credit(bill.id, 1000)).bill;
+    assert.deepEqual([withDebit.billAmount, withDebit.debitNote, withDebit.debitNoteReason], [150, 150, 'Previous freight charge']);
+    const unpaid = await prisma.ledgerBill.create({ data: {
+      dealerId: CRED.id, orderNumber: 'IT-FULL-CREDIT', billDate: new Date('2026-11-06'), billAmountPaise: 100_000n,
+    } });
+    assert.deepEqual((({ billAmount, paidAmount }) => [billAmount, paidAmount])((await credit(unpaid.id, 1000)).bill), [0, 0]);
+    const edited = await updateLedgerBill(accountantActor, String(CRED.id), {
+      billId: String(unpaid.id), billAmount: 0, billDate: '2026-11-07', reason: 'Correct date',
+    });
+    assert.equal(edited.bill.billDate, '2026-11-07');
+    assert.equal((await credit(unpaid.id, 0)).bill.billAmount, 1000);
+  });
+
+  await check('an invoice credit racing a payment or wallet settlement keeps paid at or below the adjusted amount', async () => {
+    const { applySettlement } = await import('@/lib/walletSettlement');
+    const dealer = await seedDealer('IT Credit Race', '9197', { creditDays: 30, creditLimitPaise: 2_000_000n });
+    const id = String(dealer.id);
+    const settlement = await prisma.walletSettlement.create({
+      data: { dealerId: dealer.id, originalPaise: 100_000n, remainingPaise: 100_000n, status: 'OPEN' },
+    });
+    for (const mode of ['payment', 'settlement']) {
+      const bill = await prisma.ledgerBill.create({ data: {
+        dealerId: dealer.id, orderNumber: 'IT-RACE-' + mode, billDate: new Date('2026-11-06'), billAmountPaise: 100_000n,
+      } });
+      const billId = String(bill.id);
+      const results = await Promise.allSettled([
+        setLedgerBillCreditNote(accountantActor, id, { billId, creditNote: 500, reason: 'Concurrent adjustment' }),
+        mode === 'payment'
+          ? recordLedgerPayment(accountantActor, id, { billId, amount: 700, paymentMode: 'NEFT' }, 'it-credit-race-pay')
+          : applySettlement(accountantActor, String(settlement.id), { billId, amount: 700 }, 'it-credit-race-settle'),
+      ]);
+      assert(results.some(result => result.status === 'fulfilled'));
+      for (const result of results) {
+        if (result.status === 'rejected') assert([409, 422].includes(result.reason.status), result.reason.message);
+      }
+      const recorded = await prisma.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } });
+      assert(recorded.paidAmountPaise <= recorded.billAmountPaise);
+      assert.equal(recorded.billAmountPaise + recorded.creditNotePaise, 100_000n);
+      if (results[1].status === 'rejected') {
+        assert.equal(recorded.paidAmountPaise, 0n);
+        assert.equal(await prisma.walletTransaction.count({ where: { dealerId: dealer.id, metadata: { path: ['billId'], equals: billId } } }), 0);
+      }
+    }
   });
 
   // ── Terms document ──────────────────────────────────────────────────────────
