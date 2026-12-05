@@ -51,6 +51,8 @@ type LedgerBillRecord = {
   extraCreditDays?: number | null
   debitNotePaise?: bigint | number | null
   debitNoteReason?: string | null
+  creditNotePaise?: bigint | number | null
+  creditNoteReason?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -172,6 +174,8 @@ function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
     paidAmount: money(bill.paidAmountPaise),
     debitNote: money(bill.debitNotePaise),
     debitNoteReason: bill.debitNoteReason || "",
+    creditNote: money(bill.creditNotePaise),
+    creditNoteReason: bill.creditNoteReason || "",
     lastPaymentDate: normalizeDateOnly(bill.lastPaymentDate),
     extraCreditDays: bill.extraCreditDays ?? 0,
     createdAt: bill.createdAt.toISOString(),
@@ -268,12 +272,12 @@ export function summarizeWalletForLedger(transactions: Array<{ type: WalletTrans
 export function calculateLedgerSummary(
   orders: Array<{ status: OrderStatus; acceptanceStatus: OrderAcceptanceStatus; fulfilmentStatus: OrderFulfilmentStatus; finalPayableAmountPaise: bigint }>,
   transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
-  // Bill debit notes sit on top of the orders' value, so they are debits too.
-  debitNotePaise = BigInt(0)
+  // The order already counts the goods. Apply invoice adjustments once.
+  invoiceAdjustmentPaise = BigInt(0)
 ) {
   const accountBook = summarizeOrders(orders as LedgerOrder[]);
   const wallet = summarizeWalletForLedger(transactions);
-  const totalDebit = roundMoney(accountBook.booked + money(wallet.debitPaise) + money(debitNotePaise));
+  const totalDebit = roundMoney(accountBook.booked + money(wallet.debitPaise) + money(invoiceAdjustmentPaise));
   const totalCredit = money(wallet.creditPaise);
   return { accountBook, totalDebit, totalCredit, netBalance: roundMoney(totalDebit - totalCredit) };
 }
@@ -281,9 +285,9 @@ export function calculateLedgerSummary(
 function summaryFrom(
   orders: LedgerOrder[],
   transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
-  bills: Array<{ debitNotePaise: bigint }>
+  bills: Array<{ debitNotePaise: bigint; creditNotePaise: bigint }>
 ) {
-  return calculateLedgerSummary(orders, transactions, bills.reduce((sum, bill) => sum + bill.debitNotePaise, BigInt(0)));
+  return calculateLedgerSummary(orders, transactions, bills.reduce((sum, bill) => sum + bill.debitNotePaise - bill.creditNotePaise, BigInt(0)));
 }
 
 async function canAccessDealer(client: LedgerClient, actor: AuthActor, dealerId: bigint) {
@@ -336,7 +340,7 @@ export async function getCollectiveLedger(actor: AuthActor) {
   const [orders, transactions, bills] = dealerIds.length === 0 ? [[], [], []] : await Promise.all([
     prisma.order.findMany({ where: { dealerId: { in: dealerIds } }, include: orderInclude }),
     prisma.walletTransaction.findMany({ where: { dealerId: { in: dealerIds } } }),
-    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true } }),
+    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true } }),
   ]);
 
   return dealers.map((dealer) => {
@@ -409,9 +413,11 @@ export async function getLedgerBillPdf(actor: AuthActor, rawDealerId: string, ra
 }
 
 // Shared by create and edit so a bill is held to the same rules both ways.
-function parseBillFields(body: Record<string, unknown>) {
+function parseBillFields(body: Record<string, unknown>, allowZero = false) {
   const billAmount = Number(body.billAmount);
-  if (!Number.isFinite(billAmount) || billAmount <= 0) throw Object.assign(new Error("Valid bill amount is required."), { status: 400 });
+  if (String(body.billAmount ?? "").trim() === "" || !Number.isFinite(billAmount) || billAmount < 0 || (!allowZero && billAmount === 0)) {
+    throw Object.assign(new Error("Valid bill amount is required."), { status: 400 });
+  }
 
   const gstPercent = Number(body.gstPercent ?? 0);
   if (!Number.isFinite(gstPercent) || gstPercent < 0) throw Object.assign(new Error("Valid GST percent is required."), { status: 400 });
@@ -549,7 +555,7 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
   const reason = String(body.reason ?? "").trim().slice(0, 500);
   if (!reason) throw Object.assign(new Error("Enter the reason for the change."), { status: 400 });
 
-  const next = parseBillFields(body);
+  const next = parseBillFields(body, true);
   const newPdfs = parseLedgerBillPdfs(body.newPdfFiles);
   assertOwnBillUploads(newPdfs);
   const keepUrls = new Set((Array.isArray(body.keepPdfUrls) ? body.keepPdfUrls : []).map(String));
@@ -558,6 +564,16 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
     return await prisma.$transaction(async (tx) => {
       const bill = await tx.ledgerBill.findFirst({ where: { id: billId, dealerId } });
       if (!bill) throw Object.assign(new Error("Ledger bill not found."), { status: 404 });
+
+      if (next.billAmountPaise === BigInt(0) && bill.creditNotePaise === BigInt(0)) {
+        throw Object.assign(new Error("Valid bill amount is required."), { status: 400 });
+      }
+      if (bill.creditNotePaise > BigInt(0) && next.billAmountPaise < bill.debitNotePaise) {
+        throw Object.assign(new Error("The credit note would exceed the original invoice amount."), { status: 422 });
+      }
+      if (next.billAmountPaise < bill.paidAmountPaise) {
+        throw Object.assign(new Error(`Rs ${money(bill.paidAmountPaise)} is already paid against this bill; the amount can't be lower.`), { status: 422 });
+      }
 
       // Kept files come from the stored record, never the request.
       const oldPdfs = ledgerBillPdfs(bill);
@@ -582,10 +598,11 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
       const numbers = await dealerOrderNumbers(tx, dealerId);
       if (changed.length === 0) return { changed: false, bill: normalizeLedgerBill(bill, numbers) };
 
-      // ponytail: recordLedgerPayment caps paid at the amount it read before saving, so a payment
-      // landing during a downward edit could leave paid > amount; lock the bill row FOR UPDATE in both if it matters.
       const updated = await tx.ledgerBill.updateMany({
-        where: { id: bill.id, paidAmountPaise: { lte: next.billAmountPaise } },
+        where: {
+          id: bill.id, billAmountPaise: bill.billAmountPaise, creditNotePaise: bill.creditNotePaise, debitNotePaise: bill.debitNotePaise,
+          paidAmountPaise: { lte: next.billAmountPaise },
+        },
         data: {
           billAmountPaise: next.billAmountPaise,
           gstPercent: next.gstPercent,
@@ -599,7 +616,7 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
         },
       });
       if (updated.count === 0) {
-        throw Object.assign(new Error(`Rs ${money(bill.paidAmountPaise)} is already paid against this bill; the amount can't be lower.`), { status: 422 });
+        throw Object.assign(new Error("The bill changed while saving. Reload and try again."), { status: 409 });
       }
 
       const pick = (values: Record<string, unknown>) => Object.fromEntries(changed.map((key) => [key, values[key]]));
@@ -617,42 +634,68 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
   }
 }
 
-/**
- * Sets a bill's debit note (freight, packing, short payment...) to `debitNote`
- * rupees; 0 removes it. The note lives inside billAmountPaise, so the bill amount
- * moves by the difference and every "due = bill - paid" stays right.
- */
-export async function setLedgerBillDebitNote(actor: AuthActor, rawDealerId: string, body: Record<string, unknown>) {
+export function setLedgerBillDebitNote(actor: AuthActor, dealerId: string, body: Record<string, unknown>) {
+  return setLedgerBillNote(actor, dealerId, body, "debitNote");
+}
+
+export function setLedgerBillCreditNote(actor: AuthActor, dealerId: string, body: Record<string, unknown>) {
+  return setLedgerBillNote(actor, dealerId, body, "creditNote");
+}
+
+async function setLedgerBillNote(actor: AuthActor, rawDealerId: string, body: Record<string, unknown>, field: "creditNote" | "debitNote") {
   const dealerId = parseBigIntId(rawDealerId, "dealer id");
-  if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error("Only Accountant can add debit notes."), { status: 403 });
+  const isCredit = field === "creditNote";
+  const label = isCredit ? "credit note" : "debit note";
+  if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error(`Only Accountant can add a ${label}.`), { status: 403 });
   const billId = parseBigIntId(body.billId, "bill id");
-  const amount = Number(body.debitNote);
-  if (!Number.isFinite(amount) || amount < 0) throw Object.assign(new Error("Enter a valid debit note amount."), { status: 400 });
+  const rawAmount = body[field];
+  const amount = Number(rawAmount);
+  if ((typeof rawAmount !== "number" && typeof rawAmount !== "string") || String(rawAmount).trim() === "" || !Number.isSafeInteger(Math.round(amount * 100)) || amount < 0) {
+    throw Object.assign(new Error(`Enter a valid ${label} amount.`), { status: 400 });
+  }
   const notePaise = toPaise(amount);
+  if (amount > 0 && notePaise === BigInt(0)) {
+    throw Object.assign(new Error(`Enter at least Rs 0.01 for the ${label}.`), { status: 400 });
+  }
   const reason = String(body.reason ?? "").trim().slice(0, 500);
-  if (notePaise > BigInt(0) && !reason) throw Object.assign(new Error("Enter the reason for the debit note."), { status: 400 });
+  if (notePaise > BigInt(0) && !reason) throw Object.assign(new Error(`Enter the reason for the ${label}.`), { status: 400 });
 
   return prisma.$transaction(async (tx) => {
     const bill = await tx.ledgerBill.findFirst({ where: { id: billId, dealerId } });
     if (!bill) throw Object.assign(new Error("Ledger bill not found."), { status: 404 });
-    const numbers = await dealerOrderNumbers(tx, dealerId);
-    const delta = notePaise - bill.debitNotePaise;
+    const previousNote = isCredit ? bill.creditNotePaise : bill.debitNotePaise;
+    const previousReason = isCredit ? bill.creditNoteReason : bill.debitNoteReason;
     const nextReason = notePaise > BigInt(0) ? reason : null;
-    if (delta === BigInt(0) && nextReason === bill.debitNoteReason) return { changed: false, bill: normalizeLedgerBill(bill, numbers) };
+    const numbers = await dealerOrderNumbers(tx, dealerId);
+    if (notePaise === previousNote && nextReason === previousReason) return { changed: false, bill: normalizeLedgerBill(bill, numbers) };
 
-    const nextAmountPaise = bill.billAmountPaise + delta;
+    const original = bill.billAmountPaise - bill.debitNotePaise + bill.creditNotePaise;
+    if (isCredit && notePaise > BigInt(0) && notePaise > original) {
+      throw Object.assign(new Error("The credit note can't exceed the original invoice amount."), { status: 422 });
+    }
+    const delta = notePaise - previousNote;
+    const nextAmountPaise = bill.billAmountPaise + (isCredit ? -delta : delta);
+    if (nextAmountPaise < bill.paidAmountPaise) {
+      throw Object.assign(new Error(`Rs ${money(bill.paidAmountPaise)} is already paid against this bill; the ${label} can't bring it lower.`), { status: 422 });
+    }
     const updated = await tx.ledgerBill.updateMany({
-      where: { id: bill.id, billAmountPaise: bill.billAmountPaise, paidAmountPaise: { lte: nextAmountPaise } },
-      data: { billAmountPaise: nextAmountPaise, debitNotePaise: notePaise, debitNoteReason: nextReason },
+      where: {
+        id: bill.id, billAmountPaise: bill.billAmountPaise, creditNotePaise: bill.creditNotePaise, debitNotePaise: bill.debitNotePaise,
+        creditNoteReason: bill.creditNoteReason, debitNoteReason: bill.debitNoteReason, paidAmountPaise: { lte: nextAmountPaise },
+      },
+      data: {
+        billAmountPaise: nextAmountPaise,
+        ...(isCredit ? { creditNotePaise: notePaise, creditNoteReason: nextReason } : { debitNotePaise: notePaise, debitNoteReason: nextReason }),
+      },
     });
     if (updated.count === 0) {
-      throw Object.assign(new Error(`Rs ${money(bill.paidAmountPaise)} is already paid against this bill; the debit note can't bring it lower.`), { status: 422 });
+      throw Object.assign(new Error("The bill changed while saving. Reload and try again."), { status: 409 });
     }
     await createAuditLog({
       tx, actor, action: AUDIT_ACTION.UPDATE, entity: AUDIT_ENTITY.INVOICE, entityId: bill.id,
-      oldValues: { debitNote: money(bill.debitNotePaise), billAmount: money(bill.billAmountPaise), reason: bill.debitNoteReason },
-      newValues: { debitNote: money(notePaise), billAmount: money(nextAmountPaise), reason: nextReason },
-      metadata: { change: "debit_note", orderNumber: bill.orderNumber },
+      oldValues: { [field]: money(previousNote), billAmount: money(bill.billAmountPaise), reason: previousReason },
+      newValues: { [field]: money(notePaise), billAmount: money(nextAmountPaise), reason: nextReason },
+      metadata: { change: isCredit ? "credit_note" : "debit_note", orderNumber: bill.orderNumber },
     });
     return { changed: true, bill: normalizeLedgerBill(await tx.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } }), numbers) };
   });
@@ -791,17 +834,20 @@ export async function recordLedgerPayment(actor: AuthActor, rawDealerId: string,
       return { ...result, bill: bill ? normalizeLedgerBill(bill, numbers) : null };
     }
 
-    const updatedBill = bill
-      ? await tx.ledgerBill.update({
-          where: { id: bill.id },
-          data: {
-            paidAmountPaise: bill.paidAmountPaise + toPaise(amount) > bill.billAmountPaise ? bill.billAmountPaise : bill.paidAmountPaise + toPaise(amount),
-            lastPaymentDate: paymentDate ?? bill.lastPaymentDate ?? new Date(),
-          },
-        })
-      : null;
-
-    return { ...result, bill: updatedBill ? normalizeLedgerBill(updatedBill, numbers) : null };
+    if (!bill) return { ...result, bill: null };
+    const nextPaid = bill.paidAmountPaise + toPaise(amount);
+    const updated = await tx.ledgerBill.updateMany({
+      where: { id: bill.id, billAmountPaise: bill.billAmountPaise, paidAmountPaise: bill.paidAmountPaise },
+      data: {
+        paidAmountPaise: nextPaid > bill.billAmountPaise ? bill.billAmountPaise : nextPaid,
+        lastPaymentDate: paymentDate ?? bill.lastPaymentDate ?? new Date(),
+      },
+    });
+    if (updated.count === 0) {
+      throw Object.assign(new Error("The bill changed while recording the payment. Reload and try again."), { status: 409 });
+    }
+    const savedBill = await tx.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } });
+    return { ...result, bill: normalizeLedgerBill(savedBill, numbers) };
   });
 }
 

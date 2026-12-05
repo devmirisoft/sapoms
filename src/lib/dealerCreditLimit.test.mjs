@@ -163,3 +163,11 @@ test("multi-order bills resolve orders by id or legacy id", () => {
   // only earlier orders on the bill -> counts in full
   assert.equal(creditOwedPaise(orders.slice(0, 1), [mkBill("2026-11-06", 271166, { orderNumber: "288" })]), rs(271166));
 });
+
+test("invoice credits reduce credit used once for counted orders and opening bills", () => {
+  const adjustment = { debitNotePaise: rs(50), creditNotePaise: rs(150), paidAmountPaise: rs(300) };
+  const orders = [mkOrder(1, "2026-11-05", 1000)];
+  const bill = mkBill("2026-11-06", 900, { orderId: 1n, orderNumber: "1", ...adjustment });
+  assert.equal(creditOwedPaise(orders, [bill]), rs(600));
+  assert.equal(creditOwedPaise([], [mkBill("2026-10-31", 900, adjustment)]), rs(600));
+});

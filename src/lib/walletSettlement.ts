@@ -296,10 +296,13 @@ export async function applySettlement(
       actor: { userId: actor.userId, role: actor.role, displayName: actor.displayName },
     });
 
-    await tx.ledgerBill.update({
-      where: { id: bill.id },
+    const updatedBill = await tx.ledgerBill.updateMany({
+      where: { id: bill.id, billAmountPaise: bill.billAmountPaise, paidAmountPaise: bill.paidAmountPaise },
       data: { paidAmountPaise: bill.paidAmountPaise + amountPaise, lastPaymentDate: new Date() },
     });
+    if (updatedBill.count === 0) {
+      throw Object.assign(new Error("The bill changed while applying the settlement. Reload and try again."), { status: 409 });
+    }
 
     await tx.walletSettlementApplication.create({
       data: {

@@ -2165,13 +2165,14 @@ export default function ViewOrderDealerPage() {
                 ))}
               </div>
 
-              {/* Wallet settlement applied by the Accountant against this order. */}
-              {settlementSummary && Number(settlementSummary.paidAmount) > 0 && (
+              {settlementSummary && (Number(settlementSummary.paidAmount) > 0 || Number(settlementSummary.creditNoteAmount) > 0) && (
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 px-5 py-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-700">
-                        {settlementSummary.status === "settled" ? "Settled from wallet advance" : "Partly settled from wallet advance"}
+                        {Number(settlementSummary.creditNoteAmount) > 0
+                          ? "Invoice settlement"
+                          : settlementSummary.status === "settled" ? "Settled from wallet advance" : "Partly settled from wallet advance"}
                       </p>
                       <p className="mt-1 font-mono text-[20px] font-bold text-emerald-800">
                         &#8377;{Number(settlementSummary.paidAmount).toLocaleString("en-IN")}
@@ -2187,6 +2188,9 @@ export default function ViewOrderDealerPage() {
                       </div>
                     )}
                   </div>
+                  {Number(settlementSummary.creditNoteAmount) > 0 && (
+                    <p className="mt-2 text-[12px] text-emerald-800">Credit notes applied {'\u20b9'}{Number(settlementSummary.creditNoteAmount).toLocaleString("en-IN")}</p>
+                  )}
                   {settlementSummary.lastPaymentAt && (
                     <p className="mt-2 text-[12px] text-emerald-800">
                       Last settled {moment(settlementSummary.lastPaymentAt).format("DD MMM YYYY")}

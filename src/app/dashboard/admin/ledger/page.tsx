@@ -88,6 +88,9 @@ type Bill = {
   pdfUrl?: string
   pdfFiles?: BillPdf[]
   paidAmount: number
+  debitNote?: number
+  creditNote?: number
+  creditNoteReason?: string
   lastPaymentDate?: string
   extraCreditDays?: number
 }
@@ -1168,6 +1171,13 @@ function FragmentRow({
                           <td className="px-4 py-3">
                             <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>
                             <div className="text-xs text-gray-500">GST {bill.gstPercent}%</div>
+                            {!!bill.creditNote && (
+                              <div className="text-xs text-gray-500">
+                                Original invoice {formatAmount(bill.billAmount + bill.creditNote - (bill.debitNote ?? 0))}
+                                <div title={bill.creditNoteReason || undefined}>Credit note -{formatAmount(bill.creditNote)}</div>
+                                <div>Paid {formatAmount(bill.paidAmount)}</div>
+                              </div>
+                            )}
                             {balance > 0 && <div className="text-xs font-semibold text-red-600">Balance {formatAmount(balance)}</div>}
                           </td>
                           <td className="px-4 py-3 text-gray-600">{formatDate(bill.billDate)}</td>
@@ -1183,7 +1193,7 @@ function FragmentRow({
                               }`}
                             >
                               {balance === 0
-                                ? 'Paid'
+                                ? (bill.creditNote ? 'Settled' : 'Paid')
                                 : isOverdue
                                   ? `${Math.abs(daysRemaining)} days overdue`
                                   : `${daysRemaining} days left`}

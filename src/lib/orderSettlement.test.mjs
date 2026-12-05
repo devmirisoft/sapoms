@@ -118,3 +118,13 @@ test("a debit note raises what the order still owes", () => {
   assert.equal(summary.debitNoteAmount, 100);
   assert.equal(summary.dueAmount, 100);
 });
+
+test("invoice credits reduce order settlement once and can settle an unpaid invoice", () => {
+  const credited = { ...bill(900000n, 300000n), creditNotePaise: 100000n };
+  for (const orderPayable of [1000000n, undefined]) {
+    const summary = summarizeOrderSettlement([credited], orderPayable);
+    assert.deepEqual([summary.billedAmount, summary.creditNoteAmount, summary.paidAmount, summary.dueAmount], [9000, 1000, 3000, 6000]);
+  }
+  const full = summarizeOrderSettlement([{ ...bill(0n, 0n), creditNotePaise: 1000000n }], 1000000n);
+  assert.deepEqual([full.status, full.paidAmount, full.dueAmount], ["settled", 0, 0]);
+});
