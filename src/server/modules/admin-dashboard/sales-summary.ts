@@ -77,7 +77,10 @@ export type SalesFilters = Awaited<ReturnType<typeof resolveSalesFilters>>;
  * Totals and a day/month series for the filters. `scope` narrows it to what a
  * non-admin may see; billed/paid are only computed when `withBills` is set.
  */
-export async function summarizeSales(filters: SalesFilters, options: { scope?: Prisma.OrderWhereInput; withBills?: boolean } = {}) {
+export async function summarizeSales(
+  filters: SalesFilters,
+  options: { scope?: Prisma.OrderWhereInput; withBills?: boolean; exactBooking?: boolean } = {},
+) {
   const { from, to, dealer, range } = filters;
   const scoped = (where: Prisma.OrderWhereInput) => (options.scope ? { AND: [where, options.scope] } : where);
   const withBills = options.withBills ?? true;
@@ -110,14 +113,19 @@ export async function summarizeSales(filters: SalesFilters, options: { scope?: P
   const spanFrom = from ?? orders[0]?.orderDate ?? new Date();
   const spanTo = to ?? orders[orders.length - 1]?.orderDate ?? new Date();
   const granularity = spanTo.getTime() - spanFrom.getTime() <= 62 * DAY_MS ? "day" : "month";
-  const buckets = new Map<string, bigint>();
+  const buckets = new Map<string, { paise: bigint; orderCount: number }>();
   let totalPaise = BigInt(0);
 
   for (const order of orders) {
     totalPaise += order.finalPayableAmountPaise;
     const key = periodKey(order.orderDate, granularity);
-    buckets.set(key, (buckets.get(key) ?? BigInt(0)) + order.finalPayableAmountPaise);
+    const bucket = buckets.get(key) ?? { paise: BigInt(0), orderCount: 0 };
+    bucket.paise += order.finalPayableAmountPaise;
+    bucket.orderCount += 1;
+    buckets.set(key, bucket);
   }
+
+  const bookingRupees = options.exactBooking ? (paise: bigint) => Number(paise) / 100 : rupees;
 
   return {
     from: from ? day(from) : null,
@@ -125,13 +133,13 @@ export async function summarizeSales(filters: SalesFilters, options: { scope?: P
     earliest: oldest._min.orderDate ? day(oldest._min.orderDate) : null,
     granularity,
     orderCount: orders.length,
-    total: rupees(totalPaise),
+    total: bookingRupees(totalPaise),
     ...(withBills ? {
       billed: rupees(bills._sum.billAmountPaise ?? BigInt(0)),
       paid: rupees(bills._sum.paidAmountPaise ?? BigInt(0)),
     } : {}),
     series: Array.from(buckets.entries())
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([period, paise]) => ({ period, total: rupees(paise) })),
+      .map(([period, { paise, orderCount }]) => ({ period, total: bookingRupees(paise), orderCount })),
   };
 }

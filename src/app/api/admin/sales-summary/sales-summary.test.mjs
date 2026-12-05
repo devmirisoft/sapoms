@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 
 // The counting rules live in the shared module (the assistant's sales report uses them too).
-const route = readFileSync("src/app/api/admin/sales-summary/route.ts", "utf8")
-  + readFileSync("src/server/modules/admin-dashboard/sales-summary.ts", "utf8");
+const summarySource = readFileSync("src/server/modules/admin-dashboard/sales-summary.ts", "utf8");
+const route = readFileSync("src/app/api/admin/sales-summary/route.ts", "utf8") + summarySource;
 const page = readFileSync("src/app/dashboard/admin/page.tsx", "utf8");
 const staffRepo = readFileSync("src/server/modules/admin/staff/staff.repository.ts", "utf8");
 const staffSchemas = readFileSync("src/server/modules/admin/staff/staff.schemas.ts", "utf8");
@@ -28,6 +30,71 @@ test("sales summary scopes by region and by the selected ASM's own assigned stat
 test("sales summary buckets by day for short ranges and by month for long ones", () => {
   assert.match(route, /spanTo\.getTime\(\) - spanFrom\.getTime\(\) <= 62 \* DAY_MS \? "day" : "month"/);
   assert.match(route, /periodKey\(order\.orderDate, granularity\)/);
+  assert.match(route, /params\.get\("bookingPrecision"\) === "paise"/);
+  assert.match(page, /\/api\/admin\/sales-summary\?\$\{saleQuery\}&bookingPrecision=paise/);
+});
+
+test("series reports booking and accepted-order counts in chronological order", async () => {
+  const load = (source, dependencies) => {
+    const exports = {};
+    const require = (name) => {
+      assert.ok(Object.hasOwn(dependencies, name), name);
+      return dependencies[name];
+    };
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    });
+    runInNewContext(outputText, { exports, require });
+    return exports;
+  };
+  const rows = [
+    { orderDate: new Date("2026-09-02"), finalPayableAmountPaise: 25040n },
+    { orderDate: new Date("2026-09-02"), finalPayableAmountPaise: 7500n },
+    { orderDate: new Date("2026-09-04"), finalPayableAmountPaise: 10000n },
+    { orderDate: new Date("2026-12-01"), finalPayableAmountPaise: 12370n },
+  ];
+  const filters = { from: null, to: null, dealer: {}, range: {}, where: { acceptanceStatus: "ACCEPTED" } };
+  let matched = rows;
+  const prisma = {
+    order: {
+      findMany: async ({ where }) => {
+        assert.equal(where, filters.where);
+        return matched;
+      },
+      aggregate: async () => ({ _min: { orderDate: rows[0].orderDate } }),
+    },
+    ledgerBill: { aggregate: async () => ({ _sum: {} }) },
+  };
+  const repositoryPath = "src/server/modules/admin-dashboard/postgres-admin-dashboard.repository.ts";
+  const repository = load(readFileSync(repositoryPath, "utf8"), { "server-only": {}, "@/server/db/prisma": { prisma } });
+  const { summarizeSales } = load(summarySource, {
+    "@/server/db/prisma": { prisma },
+    "@/server/modules/admin-dashboard/postgres-admin-dashboard.repository": repository,
+    "@/lib/salesRegions": {},
+  });
+
+  const monthly = await summarizeSales(filters, { exactBooking: true });
+  assert.equal(monthly.granularity, "month");
+  assert.deepEqual(JSON.parse(JSON.stringify(monthly.series)), [
+    { period: "2026-09", total: 425.4, orderCount: 3 },
+    { period: "2026-12", total: 123.7, orderCount: 1 },
+  ]);
+  assert.equal(monthly.series.reduce((total, point) => total + point.orderCount, 0), monthly.orderCount);
+  assert.equal(monthly.series.reduce((paise, point) => paise + Math.round(point.total * 100), 0), Math.round(monthly.total * 100));
+  assert.equal((await summarizeSales(filters)).total, 549);
+
+  matched = rows.slice(0, 3);
+  const daily = await summarizeSales(filters, { exactBooking: true });
+  assert.equal(daily.granularity, "day");
+  assert.deepEqual(JSON.parse(JSON.stringify(daily.series)), [
+    { period: "2026-09-02", total: 325.4, orderCount: 2 },
+    { period: "2026-09-04", total: 100, orderCount: 1 },
+  ]);
+
+  matched = [];
+  const empty = await summarizeSales(filters);
+  assert.equal(empty.series.length, 0);
+  assert.equal(empty.orderCount, 0);
 });
 
 test("staff list can be filtered down to ASMs so the dropdown can page them in", () => {
@@ -76,7 +143,8 @@ test("no picked range means all time", () => {
 });
 
 test("the report downloads the same scope the tile is showing", () => {
-  assert.match(route, /params\.get\("format"\) === "csv"/);
+  assert.match(route, /const format = params\.get\("format"\)/);
+  assert.match(route, /if \(format === "csv" \|\| format === "xlsx"\)/);
   assert.match(route, /Content-Disposition/);
   assert.match(route, /"Order No", "Order Date", "Dealer", "Dealer Code", "City", "State", "Region",/);
   assert.match(route, /"RSM", "ASM", "Sales Manager", "Amount \(INR\)"/);
@@ -85,7 +153,7 @@ test("the report downloads the same scope the tile is showing", () => {
   assert.match(route, /asmId === null \? "All ASMs" : "Unknown ASM"/);
   assert.match(route, /city \|\| "All cities"/);
   assert.match(route, /: "All time"/);
-  assert.match(page, /format=csv/);
+  assert.match(page, /\/api\/admin\/sales-summary\?\$\{saleQuery\}&format=xlsx/);
   assert.match(page, /const saleQuery = /);
 });
 
@@ -94,7 +162,7 @@ test("dashboard drops the sale, exposure and top-exposure tiles for the sale cha
   assert.doesNotMatch(page, /Credit Exposure/);
   assert.doesNotMatch(page, /exposure-list/);
   assert.match(page, /Sale Chart/);
-  assert.match(page, /type="date"/);
+  assert.match(page, /<DateInput\b/);
   assert.match(page, /metrics-left/);
 });
 

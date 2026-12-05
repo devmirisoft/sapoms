@@ -46,8 +46,9 @@ export async function GET(request: Request) {
       });
     }
 
+    const exactBooking = params.get("bookingPrecision") === "paise";
     return NextResponse.json(
-      { success: true, data: await summarizeSales(filters) },
+      { success: true, data: await summarizeSales(filters, { exactBooking }) },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

@@ -26,6 +26,8 @@ import {
   LineChart,
   Line,
   CartesianGrid,
+  ComposedChart,
+  Legend,
 } from "recharts";
 import { fetchDealerStatusOverrides, normalizeDealerStatus, type DealerStatusDocument } from "@/lib/dealerStatus";
 import PendingProductsPreview from "@/components/dashboard/PendingProductsPreview";
@@ -203,7 +205,7 @@ type SaleSummaryResponse = {
     /** Ledger bills the accountant added, and the payments recorded against them, in scope. */
     billed: number;
     paid: number;
-    series: Array<{ period: string; total: number }>;
+    series: Array<{ period: string; total: number; orderCount: number }>;
   };
 };
 
@@ -239,6 +241,13 @@ function finRange(period: Exclude<FinPeriod, "all">, back: number) {
     to: localDay(new Date(now.getFullYear(), endMonth, Math.min(now.getDate(), lastDay))),
   };
 }
+
+const compactBookingAmount = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 
 function inr(value: number) {
   return `₹${value.toLocaleString("en-IN")}`;
@@ -596,7 +605,7 @@ function AdminDashboardInner() {
 
   const saleSummaryQ = useQuery<SaleSummaryResponse>({
     queryKey: ["adminSaleSummary", saleQuery],
-    queryFn: () => fetchJson<SaleSummaryResponse>(`/api/admin/sales-summary?${saleQuery}`),
+    queryFn: () => fetchJson<SaleSummaryResponse>(`/api/admin/sales-summary?${saleQuery}&bookingPrecision=paise`),
     placeholderData: keepPreviousData,
   });
 
@@ -636,6 +645,7 @@ function AdminDashboardInner() {
     return (saleSummaryQ.data?.data.series ?? []).map((point) => ({
       label: formatPeriodLabel(point.period, granularity),
       total: point.total,
+      orderCount: point.orderCount,
     }));
   }, [saleSummaryQ.data]);
 
@@ -1141,7 +1151,7 @@ function AdminDashboardInner() {
         .sale-total { font-size: 30px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
         .sale-total-meta { margin-top: -4px; color: var(--apple-tertiary); font-size: 11.5px; }
         .sale-filters { display: flex; flex-wrap: wrap; gap: 10px; }
-        .sale-chart { flex: 1; min-height: 220px; }
+        .sale-chart { flex: 1; min-width: 0; min-height: 220px; }
         .sale-note { margin: 0; color: var(--apple-tertiary); font-size: 11.5px; line-height: 1.45; }
 
         .analytics-grid {
@@ -1552,19 +1562,22 @@ function AdminDashboardInner() {
                 {saleSummaryQ.isPending ? (
                   <div className="empty-state">Loading sales…</div>
                 ) : saleSeries.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={saleSeries} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
-                      <CartesianGrid stroke="rgba(60,60,67,.10)" vertical={false} />
-                      <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: "#8e8e93" }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10.5, fill: "#8e8e93" }} axisLine={false} tickLine={false} width={52} />
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <ComposedChart data={saleSeries} margin={{ top: 8, right: 6, left: 4, bottom: 0 }}>
+                      <CartesianGrid yAxisId="booking" stroke="rgba(60,60,67,.10)" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: "#6e6e73" }} axisLine={false} tickLine={false} minTickGap={12} />
+                      <YAxis yAxisId="booking" tick={{ fontSize: 10.5, fill: "#6e6e73" }} axisLine={false} tickLine={false} width={58} tickFormatter={(value) => compactBookingAmount.format(value)} />
+                      <YAxis yAxisId="orders" orientation="right" allowDecimals={false} tick={{ fontSize: 10.5, fill: "#6e6e73" }} axisLine={false} tickLine={false} width="auto" />
                       <Tooltip
                         cursor={{ stroke: "rgba(60,60,67,.12)", strokeWidth: 1 }}
                         contentStyle={{ backgroundColor: "rgba(255,255,255,.96)", border: "1px solid rgba(60,60,67,.12)", borderRadius: "14px", boxShadow: "0 10px 30px rgba(0,0,0,.10)", color: "#1d1d1f", fontSize: "11px" }}
                         labelStyle={{ color: "#6e6e73", marginBottom: "5px" }}
-                        formatter={(value) => [`₹${Number(value ?? 0).toLocaleString("en-IN")}`, "Net sale"]}
+                        formatter={(value, name, item) => [item.dataKey === "total" ? inr(Number(value)) : Number(value).toLocaleString("en-IN"), name]}
                       />
-                      <Line type="monotone" dataKey="total" stroke="#00494B" strokeWidth={2.25} dot={false} activeDot={{ r: 4, fill: "#ffffff", stroke: "#00494B", strokeWidth: 2 }} />
-                    </LineChart>
+                      <Legend verticalAlign="top" itemSorter={null} wrapperStyle={{ fontSize: 11, paddingBottom: 8 }} />
+                      <Bar yAxisId="booking" dataKey="total" name="Booking amount" fill="#00494B" maxBarSize={48} />
+                      <Line yAxisId="orders" type="linear" dataKey="orderCount" name="Accepted orders" stroke="#b45309" strokeWidth={2} dot={{ r: 3, fill: "#b45309", stroke: "#ffffff", strokeWidth: 1 }} activeDot={{ r: 5 }} />
+                    </ComposedChart>
                   </ResponsiveContainer>
                 ) : (
                   <div className="empty-state">No accepted sales in this range.</div>
