@@ -12,7 +12,7 @@ import { createAuditLog } from "@/server/audit/audit-log";
 import { dealerTerms } from "@/lib/dealerCreditLimit";
 import { correctedPaidPaise } from "@/lib/paymentCorrection";
 
-export type LedgerOrderState = "Cancelled" | "Awaiting" | "SupposedToGo" | "SentAndSettled";
+export type LedgerOrderState = "Awaiting" | "SupposedToGo" | "SentAndSettled";
 
 export type AccountBookSummary = {
   booked: number;
@@ -183,12 +183,12 @@ function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
   };
 }
 
-function classifyPostgresOrder(order: Pick<LedgerOrder, "status" | "acceptanceStatus" | "fulfilmentStatus">): LedgerOrderState {
-  if (order.status === OrderStatus.CANCELLED || order.acceptanceStatus === OrderAcceptanceStatus.DECLINED) return "Cancelled";
+function classifyPostgresOrder(order: Pick<LedgerOrder, "status" | "acceptanceStatus" | "fulfilmentStatus">): LedgerOrderState | null {
+  if (order.status === OrderStatus.CANCELLED || order.acceptanceStatus === OrderAcceptanceStatus.DECLINED) return null;
   if (order.acceptanceStatus !== OrderAcceptanceStatus.ACCEPTED) return "Awaiting";
-  return order.fulfilmentStatus === OrderFulfilmentStatus.COMPLETED || order.status === OrderStatus.COMPLETED
-    ? "SentAndSettled"
-    : "SupposedToGo";
+  if (order.fulfilmentStatus === OrderFulfilmentStatus.COMPLETED || order.status === OrderStatus.COMPLETED) return "SentAndSettled";
+  if (order.fulfilmentStatus === OrderFulfilmentStatus.PENDING) return null;
+  return "SupposedToGo";
 }
 
 /* The advance->credit closing debit and the settlement credits that draw it
@@ -242,7 +242,7 @@ function summarizeOrders(orders: LedgerOrder[]): AccountBookSummary {
 
   for (const order of orders) {
     const state = classifyPostgresOrder(order);
-    if (state === "Cancelled") continue;
+    if (state === null) continue;
     bookedPaise += order.finalPayableAmountPaise;
     counts.bookedCount += 1;
     if (state === "Awaiting") { awaitingPaise += order.finalPayableAmountPaise; counts.awaitingCount += 1; }
@@ -376,7 +376,7 @@ export async function getDealerLedger(actor: AuthActor, rawDealerId: string) {
     dealer: normalizeDealer(dealer, dealer.wallet),
     summary: { totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance },
     summaryStats: summary.accountBook,
-    orders: orders.filter((order) => classifyPostgresOrder(order) !== "Cancelled").map(mapPostgresOrderToLegacy),
+    orders: orders.filter((order) => classifyPostgresOrder(order) !== null).map(mapPostgresOrderToLegacy),
     bills: bills.map((bill) => normalizeLedgerBill(bill, numbers)),
     transactionCount: transactions.length,
   };
