@@ -75,6 +75,7 @@ interface DealerLedgerResponse {
   success: boolean
   dealer: Dealer
   summary: LedgerSummaryData
+  pendingDues: number
   summaryStats: AccountBookStats
   bills?: LedgerBill[]
   transactionCount: number
@@ -479,6 +480,7 @@ export default function DealerLedgerPage() {
         {/* Summary Cards */}
         <LedgerSummary
           totalDebit={summary.totalDebit}
+          unpaidInvoices={ledgerData?.pendingDues ?? 0}
           totalCredit={summary.totalCredit}
           netBalance={summary.netBalance}
           isLoading={isLedgerLoading}

@@ -183,12 +183,19 @@ function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
   };
 }
 
-function classifyPostgresOrder(order: Pick<LedgerOrder, "status" | "acceptanceStatus" | "fulfilmentStatus">): LedgerOrderState | null {
+type LedgerOrderStatus = Pick<LedgerOrder, "status" | "acceptanceStatus" | "fulfilmentStatus">;
+
+function classifyPostgresOrder(order: LedgerOrderStatus): LedgerOrderState | null {
   if (order.status === OrderStatus.CANCELLED || order.acceptanceStatus === OrderAcceptanceStatus.DECLINED) return null;
   if (order.acceptanceStatus !== OrderAcceptanceStatus.ACCEPTED) return "Awaiting";
   if (order.fulfilmentStatus === OrderFulfilmentStatus.COMPLETED || order.status === OrderStatus.COMPLETED) return "SentAndSettled";
-  if (order.fulfilmentStatus === OrderFulfilmentStatus.PENDING) return null;
   return "SupposedToGo";
+}
+
+function isLedgerOrder(order: LedgerOrderStatus) {
+  const state = classifyPostgresOrder(order);
+  if (state !== "SupposedToGo") return state !== null;
+  return order.fulfilmentStatus !== OrderFulfilmentStatus.PENDING && order.fulfilmentStatus !== OrderFulfilmentStatus.IN_PROCESS;
 }
 
 /* The advance->credit closing debit and the settlement credits that draw it
@@ -233,7 +240,7 @@ function walletLedgerTransaction(tx: Prisma.WalletTransactionGetPayload<{ includ
   };
 }
 
-function summarizeOrders(orders: LedgerOrder[]): AccountBookSummary {
+function summarizeOrders(orders: Array<LedgerOrderStatus & Pick<LedgerOrder, "finalPayableAmountPaise">>): AccountBookSummary {
   let bookedPaise = BigInt(0);
   let sentAndSettledPaise = BigInt(0);
   let supposedToGoPaise = BigInt(0);
@@ -275,7 +282,7 @@ export function calculateLedgerSummary(
   // The order already counts the goods. Apply invoice adjustments once.
   invoiceAdjustmentPaise = BigInt(0)
 ) {
-  const accountBook = summarizeOrders(orders as LedgerOrder[]);
+  const accountBook = summarizeOrders(orders.filter(isLedgerOrder));
   const wallet = summarizeWalletForLedger(transactions);
   const totalDebit = roundMoney(accountBook.booked + money(wallet.debitPaise) + money(invoiceAdjustmentPaise));
   const totalCredit = money(wallet.creditPaise);
@@ -330,6 +337,14 @@ async function findDealerOrder(client: Pick<LedgerClient, "order">, dealerId: bi
   });
 }
 
+function unpaidInvoiceBalance(bills: Array<{ billAmountPaise: bigint; paidAmountPaise: bigint }>) {
+  const unpaidPaise = bills.reduce((sum, bill) => {
+    const balance = bill.billAmountPaise - bill.paidAmountPaise;
+    return balance > BigInt(0) ? sum + balance : sum;
+  }, BigInt(0));
+  return money(unpaidPaise);
+}
+
 export async function getCollectiveLedger(actor: AuthActor) {
   const dealers = await prisma.dealerProfile.findMany({
     where: dealerWhereForActor(actor),
@@ -346,12 +361,9 @@ export async function getCollectiveLedger(actor: AuthActor) {
   return dealers.map((dealer) => {
     const dealerOrders = orders.filter((order) => order.dealerId === dealer.id);
     const dealerTransactions = transactions.filter((tx) => tx.dealerId === dealer.id);
-    const summary = summaryFrom(dealerOrders, dealerTransactions, bills.filter((bill) => bill.dealerId === dealer.id));
-    // Bill balances still awaiting a recorded payment.
-    const pendingDuesPaise = bills
-      .filter((bill) => bill.dealerId === dealer.id && bill.billAmountPaise > bill.paidAmountPaise)
-      .reduce((sum, bill) => sum + (bill.billAmountPaise - bill.paidAmountPaise), BigInt(0));
-    return { ...normalizeDealer(dealer, dealer.wallet), totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance, accountBook: summary.accountBook, pendingDues: money(pendingDuesPaise) };
+    const dealerBills = bills.filter((bill) => bill.dealerId === dealer.id);
+    const summary = summaryFrom(dealerOrders, dealerTransactions, dealerBills);
+    return { ...normalizeDealer(dealer, dealer.wallet), totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance, accountBook: summary.accountBook, pendingDues: unpaidInvoiceBalance(dealerBills) };
   });
 }
 
@@ -375,8 +387,9 @@ export async function getDealerLedger(actor: AuthActor, rawDealerId: string) {
   return {
     dealer: normalizeDealer(dealer, dealer.wallet),
     summary: { totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance },
-    summaryStats: summary.accountBook,
-    orders: orders.filter((order) => classifyPostgresOrder(order) !== null).map(mapPostgresOrderToLegacy),
+    summaryStats: summarizeOrders(orders),
+    pendingDues: unpaidInvoiceBalance(bills),
+    orders: orders.filter(isLedgerOrder).map(mapPostgresOrderToLegacy),
     bills: bills.map((bill) => normalizeLedgerBill(bill, numbers)),
     transactionCount: transactions.length,
   };

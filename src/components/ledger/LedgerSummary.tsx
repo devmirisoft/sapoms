@@ -2,6 +2,7 @@
 
 interface LedgerSummaryProps {
   totalDebit: number
+  unpaidInvoices?: number
   totalCredit: number
   netBalance: number
   isLoading: boolean
@@ -9,6 +10,7 @@ interface LedgerSummaryProps {
 
 export default function LedgerSummary({
   totalDebit,
+  unpaidInvoices,
   totalCredit,
   netBalance,
   isLoading,
@@ -28,10 +30,10 @@ export default function LedgerSummary({
 
   const stats = [
     {
-      label: 'TOTAL DEBIT',
-      value: totalDebit,
+      label: unpaidInvoices === undefined ? 'TOTAL DEBIT' : 'UNPAID INVOICES',
+      value: unpaidInvoices ?? totalDebit,
       color: 'text-red-500',
-      prefix: '+',
+      prefix: unpaidInvoices === undefined ? '+' : '',
     },
     {
       label: 'TOTAL CREDIT',
