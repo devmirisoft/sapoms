@@ -10,6 +10,7 @@ import { AUDIT_ACTION, AUDIT_ENTITY } from "@/lib/auditActions";
 import { displayOrderNumber, formatDisplayOrderNumber } from "@/lib/orderDisplay";
 import { createAuditLog } from "@/server/audit/audit-log";
 import { dealerTerms } from "@/lib/dealerCreditLimit";
+import type { TemporaryBillItem } from "@/lib/temporaryBill";
 import { correctedPaidPaise } from "@/lib/paymentCorrection";
 
 export type LedgerOrderState = "Awaiting" | "SupposedToGo" | "SentAndSettled";
@@ -40,6 +41,7 @@ type LedgerBillRecord = {
   orderId?: bigint | null
   orderNumber: string
   billNumber?: string | null
+  isStandalone: boolean
   billAmountPaise: bigint | number | null
   gstPercent?: Prisma.Decimal | number | string | null
   billDate: Date | string
@@ -55,6 +57,7 @@ type LedgerBillRecord = {
   creditNoteReason?: string | null
   createdAt: Date
   updatedAt: Date
+  temporaryBill?: { items: Array<Omit<TemporaryBillItem, "variantId"> & { variantId: bigint }> } | null
 }
 type DealerRecord = Prisma.DealerProfileGetPayload<{ include: { user: { select: { email: true; status: true } }; wallet: true } }>;
 
@@ -157,13 +160,14 @@ function orderLabel(storedOrders: string, numbers: OrderNumbers) {
     .map((key) => numbers.get(key) ?? formatDisplayOrderNumber(key)).join(", ");
 }
 
-function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
+export function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
   return {
     id: bill.id.toString(),
     dealerId: bill.dealerId.toString(),
     orderId: bill.orderId?.toString() || "",
     orderNumber: bill.orderNumber,
     orderLabel: orderLabel(bill.orderNumber, numbers),
+    isStandalone: bill.isStandalone,
     billNumber: bill.billNumber || "",
     billAmount: money(bill.billAmountPaise),
     gstPercent: Number(bill.gstPercent ?? 0),
@@ -180,6 +184,11 @@ function normalizeLedgerBill(bill: LedgerBillRecord, numbers: OrderNumbers) {
     extraCreditDays: bill.extraCreditDays ?? 0,
     createdAt: bill.createdAt.toISOString(),
     updatedAt: bill.updatedAt.toISOString(),
+    ...(bill.temporaryBill && {
+      items: bill.temporaryBill.items.map(({ variantId, productName, catalogueNumber, packSize, quantityPacks }) => ({
+        variantId: variantId.toString(), productName, catalogueNumber, packSize, quantityPacks,
+      })),
+    }),
   };
 }
 
@@ -279,7 +288,7 @@ export function summarizeWalletForLedger(transactions: Array<{ type: WalletTrans
 export function calculateLedgerSummary(
   orders: Array<{ status: OrderStatus; acceptanceStatus: OrderAcceptanceStatus; fulfilmentStatus: OrderFulfilmentStatus; finalPayableAmountPaise: bigint }>,
   transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
-  // The order already counts the goods. Apply invoice adjustments once.
+  // Count the full amount of standalone invoices and only the adjustments for order-linked bills.
   invoiceAdjustmentPaise = BigInt(0)
 ) {
   const accountBook = summarizeOrders(orders.filter(isLedgerOrder));
@@ -292,9 +301,13 @@ export function calculateLedgerSummary(
 function summaryFrom(
   orders: LedgerOrder[],
   transactions: Array<{ type: WalletTransactionType; amountPaise: bigint; metadata: Prisma.JsonValue | null; orderId?: bigint | null }>,
-  bills: Array<{ debitNotePaise: bigint; creditNotePaise: bigint }>
+  bills: Array<{ isStandalone: boolean; billAmountPaise: bigint; debitNotePaise: bigint; creditNotePaise: bigint }>
 ) {
-  return calculateLedgerSummary(orders, transactions, bills.reduce((sum, bill) => sum + bill.debitNotePaise - bill.creditNotePaise, BigInt(0)));
+  const invoiceDebitPaise = bills.reduce((sum, bill) => {
+    const debit = bill.isStandalone ? bill.billAmountPaise : bill.debitNotePaise - bill.creditNotePaise;
+    return sum + debit;
+  }, BigInt(0));
+  return calculateLedgerSummary(orders, transactions, invoiceDebitPaise);
 }
 
 async function canAccessDealer(client: LedgerClient, actor: AuthActor, dealerId: bigint) {
@@ -355,7 +368,7 @@ export async function getCollectiveLedger(actor: AuthActor) {
   const [orders, transactions, bills] = dealerIds.length === 0 ? [[], [], []] : await Promise.all([
     prisma.order.findMany({ where: { dealerId: { in: dealerIds } }, include: orderInclude }),
     prisma.walletTransaction.findMany({ where: { dealerId: { in: dealerIds } } }),
-    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true } }),
+    prisma.ledgerBill.findMany({ where: { dealerId: { in: dealerIds } }, select: { dealerId: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true, isStandalone: true } }),
   ]);
 
   return dealers.map((dealer) => {
@@ -380,7 +393,7 @@ export async function getDealerLedger(actor: AuthActor, rawDealerId: string) {
   const [orders, transactions, bills] = await Promise.all([
     prisma.order.findMany({ where: { dealerId }, include: orderInclude, orderBy: { orderDate: "desc" } }),
     prisma.walletTransaction.findMany({ where: { dealerId }, include: { order: true }, orderBy: { createdAt: "desc" } }),
-    prisma.ledgerBill.findMany({ where: { dealerId }, orderBy: [{ billDate: "desc" }, { id: "desc" }] }),
+    prisma.ledgerBill.findMany({ where: { dealerId }, include: { temporaryBill: { select: { items: { orderBy: { variantId: "asc" } } } } }, orderBy: [{ billDate: "desc" }, { id: "desc" }] }),
   ]);
   const summary = summaryFrom(orders, transactions, bills);
   const numbers = orderNumbersOf(orders);
@@ -463,19 +476,28 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
   if (actor.role !== "ACCOUNTANT") throw Object.assign(new Error("Only Accountant can save ledger bills."), { status: 403 });
 
   const withoutDispatch = body.withoutDispatch === true;
+  const isStandalone = body.standalone === true;
   const requestedOrderNumbers = Array.isArray(body.orderNumbers)
     ? body.orderNumbers.map((value) => String(value || "").trim()).filter(Boolean)
     : [String(body.orderNumber || body.orderId || "").trim()].filter(Boolean);
   const uniqueRequestedOrderNumbers = Array.from(new Set(requestedOrderNumbers));
+  if (isStandalone && (
+    withoutDispatch || body.orderNumber || body.orderId ||
+    (body.orderNumbers != null && (!Array.isArray(body.orderNumbers) || body.orderNumbers.length > 0)) ||
+    (body.shipmentIds != null && (!Array.isArray(body.shipmentIds) || body.shipmentIds.length > 0))
+  )) {
+    throw Object.assign(new Error("Standalone invoices cannot include orders or shipments."), { status: 400 });
+  }
   if (withoutDispatch && requestedOrderNumbers.length !== 1) {
     throw Object.assign(new Error("Select one order for a bill without dispatch."), { status: 400 });
   }
   if (withoutDispatch && Array.isArray(body.shipmentIds) && body.shipmentIds.length > 0) {
     throw Object.assign(new Error("A bill without dispatch cannot include shipments."), { status: 400 });
   }
-  if (uniqueRequestedOrderNumbers.length === 0) throw Object.assign(new Error("At least one order number is required."), { status: 400 });
+  if (!isStandalone && uniqueRequestedOrderNumbers.length === 0) throw Object.assign(new Error("At least one order number is required."), { status: 400 });
 
   const { billAmountPaise, gstPercent, billDate, billNumber } = parseBillFields(body);
+  if (isStandalone && !billNumber) throw Object.assign(new Error("Invoice number is required for a standalone invoice."), { status: 400 });
   const uploadedPdfs = parseLedgerBillPdfs(body.pdfFiles);
   assertOwnBillUploads(uploadedPdfs);
   const pdfNames = uploadedPdfs.length > 0
@@ -511,11 +533,11 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
 
       // Always a new bill: each dispatch of an order gets its own invoice and
       // credit-days clock, so an earlier invoice is never overwritten.
-      const saved = await tx.ledgerBill.create({
-        data: {
+      const saved = await createLedgerInvoice(tx, actor, {
           dealerId,
           orderId: linkedOrder?.id ?? null,
           orderNumber: storedOrderNumbers.join(", "),
+          isStandalone,
           billNumber,
           billAmountPaise,
           gstPercent,
@@ -523,7 +545,6 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
           pdfName,
           pdfUrl,
           ...(uploadedPdfs.length > 0 ? { pdfFiles: uploadedPdfs as Prisma.InputJsonValue } : {}),
-        },
       });
 
       if (shipmentIds.length > 0) {
@@ -549,7 +570,27 @@ export async function recordLedgerBill(actor: AuthActor, rawDealerId: string, bo
   }
 }
 
-function duplicateBillNumber(error: unknown) {
+export async function createLedgerInvoice(
+  tx: Prisma.TransactionClient,
+  actor: AuthActor,
+  data: Prisma.LedgerBillUncheckedCreateInput,
+  temporaryBillId?: bigint,
+) {
+  const bill = await tx.ledgerBill.create({ data });
+  if (bill.isStandalone) {
+    await createAuditLog({
+      tx, actor, action: AUDIT_ACTION.CREATE, entity: AUDIT_ENTITY.INVOICE, entityId: bill.id,
+      newValues: { dealerId: bill.dealerId.toString(), billNumber: bill.billNumber, billAmount: money(bill.billAmountPaise) },
+      metadata: {
+        change: "standalone_bill_created",
+        ...(temporaryBillId && { temporaryBillId: temporaryBillId.toString() }),
+      },
+    });
+  }
+  return bill;
+}
+
+export function duplicateBillNumber(error: unknown) {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002"
     ? Object.assign(new Error("Bill number already used for this dealer."), { status: 409 })
     : error;
@@ -577,6 +618,10 @@ export async function updateLedgerBill(actor: AuthActor, rawDealerId: string, bo
     return await prisma.$transaction(async (tx) => {
       const bill = await tx.ledgerBill.findFirst({ where: { id: billId, dealerId } });
       if (!bill) throw Object.assign(new Error("Ledger bill not found."), { status: 404 });
+
+      if (bill.isStandalone && !next.billNumber) {
+        throw Object.assign(new Error("Invoice number is required for a standalone invoice."), { status: 400 });
+      }
 
       if (next.billAmountPaise === BigInt(0) && bill.creditNotePaise === BigInt(0)) {
         throw Object.assign(new Error("Valid bill amount is required."), { status: 400 });
@@ -821,14 +866,15 @@ export async function recordLedgerPayment(actor: AuthActor, rawDealerId: string,
       : null;
     if (billId && !bill) throw Object.assign(new Error("Ledger bill not found."), { status: 404 });
 
+    const invoiceNumber = bill?.isStandalone ? bill.billNumber : null;
     const result = await applyWalletChange(tx, dealerId, WalletTransactionType.CREDIT, amount, {
       idempotencyKey,
-      reference: String(body.referenceId || body.reference || bill?.orderNumber || "").trim().slice(0, 200),
+      reference: String(body.referenceId || body.reference || invoiceNumber || bill?.orderNumber || "").trim().slice(0, 200),
       note: String(body.narration || `Payment received - ${body.paymentMode || "Cash"}`).trim().slice(0, 1000),
       metadata: {
         ledgerPayment: true,
         billId: bill?.id.toString() || null,
-        orderNumber: bill?.orderNumber || String(body.referenceId || body.reference || "").trim() || null,
+        orderNumber: invoiceNumber ? null : bill?.orderNumber || String(body.referenceId || body.reference || "").trim() || null,
         paymentMode: String(body.paymentMode || "Cash"),
         paymentDate: body.paymentDate || null,
         creditNote,
@@ -859,7 +905,7 @@ export async function recordLedgerPayment(actor: AuthActor, rawDealerId: string,
     if (updated.count === 0) {
       throw Object.assign(new Error("The bill changed while recording the payment. Reload and try again."), { status: 409 });
     }
-    const savedBill = await tx.ledgerBill.findUniqueOrThrow({ where: { id: bill.id } });
+    const savedBill = await tx.ledgerBill.findUniqueOrThrow({ where: { id: bill.id }, include: { temporaryBill: { select: { items: { orderBy: { variantId: "asc" } } } } } });
     return { ...result, bill: normalizeLedgerBill(savedBill, numbers) };
   });
 }
@@ -1067,14 +1113,14 @@ export async function reviewPaymentCorrection(actor: AuthActor, body: Record<str
       data: {
         amountPaise: request.newAmountPaise,
         // Same fallbacks recordLedgerPayment uses when the reference is blank.
-        reference: request.newReference || bill.orderNumber || null,
+        reference: request.newReference || (bill.isStandalone ? bill.billNumber : bill.orderNumber) || null,
         note: `${payment.note ?? ""} [corrected${amountNote} on ${new Date().toISOString().slice(0, 10)}]`.trim(),
         metadata: {
           ...meta,
           paymentDate: newDate,
           paymentMode: request.newMode,
           creditNote: request.newMode === "Credit Note",
-          orderNumber: bill.orderNumber || request.newReference || null,
+          orderNumber: bill.isStandalone ? null : bill.orderNumber || request.newReference || null,
           corrections: [...(Array.isArray(meta.corrections) ? meta.corrections : []), { requestId: id.toString(), approvedBy: actor.displayName, approvedAt: new Date().toISOString(), from, to }],
         } as Prisma.InputJsonValue,
       },

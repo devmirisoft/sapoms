@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/server/auth/session";
 import { getLedgerBillPdf } from "@/lib/ledgerSystem";
+import { getTemporaryBillPdf } from "@/lib/temporaryLedgerBills";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,12 +22,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const { dealerId } = await params;
 
     const billId = request.nextUrl.searchParams.get("billId") || "";
+    const draftId = request.nextUrl.searchParams.get("draftId");
     const index = Number(request.nextUrl.searchParams.get("index") || 0);
     const mode = request.nextUrl.searchParams.get("mode") === "inline" ? "inline" : "attachment";
     if (!Number.isInteger(index) || index < 0) throw Object.assign(new Error("Invalid file index."), { status: 400 });
 
     // Resolves through the dealer access check, so the URL cannot be pointed elsewhere.
-    const file = await getLedgerBillPdf(actor, dealerId, billId, index);
+    const file = draftId ? await getTemporaryBillPdf(actor, dealerId, draftId, index) : await getLedgerBillPdf(actor, dealerId, billId, index);
 
     const upstream = await fetch(file.url, { cache: "no-store" });
     if (!upstream.ok || !upstream.body) {

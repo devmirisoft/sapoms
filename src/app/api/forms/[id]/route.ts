@@ -56,6 +56,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
 export async function PUT(req: NextRequest, context: RouteContext) {
   try {
     const actor = await requireAuth();
+    // Admin-like actors may view any submission but never edit; only the submitter can.
+    if (!isStaffLike(actor)) {
+      return NextResponse.json({ success: false, message: "Only the submitting staff member can edit this form" }, { status: 403 });
+    }
     const { id } = await context.params;
     const where = accessWhere(actor, id);
     if (where instanceof NextResponse) return where;

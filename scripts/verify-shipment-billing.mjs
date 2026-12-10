@@ -12,6 +12,7 @@
 // Needs psql on PATH: the renumber script is run exactly as it is run on production.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { register } from 'node:module';
@@ -348,6 +349,116 @@ try {
     assert.equal(await statusOf(recordLedgerBill(accountant, dealerId, { ...input, orderNumbers: ['OM/26-27/DMS-2250'], shipmentIds: ['138'] })), 400);
     assert.equal(await statusOf(recordLedgerBill({ ...accountant, role: 'ADMIN' }, dealerId, input)), 403);
     assert.equal(await prisma.ledgerBill.count(), before);
+  });
+
+
+  console.log('\nTemporary standalone bills');
+  const { createTemporaryBill, editTemporaryBill, finalizeTemporaryBill, getTemporaryBillPdf, listTemporaryBills, searchTemporaryBillProducts } =
+    await import('@/lib/temporaryLedgerBills');
+  const { getCollectiveLedger, setLedgerBillCreditNote } = await import('@/lib/ledgerSystem');
+  const { getDealerCreditStatus } = await import('@/lib/dealerCreditLimit');
+  // This process does not contact Cloudinary. The fixture matches the uploader's raw-file metadata.
+  process.env.CLOUDINARY_CLOUD_NAME = 'it-temporary-ledger';
+  const tempDealer = await prisma.dealerProfile.create({
+    data: {
+      userId: (await user('it-temp-dealer@example.test', 'DEALER')).id,
+      businessName: 'IT Temporary Bill Dealer', creditDays: 60, creditLimitPaise: 1_000_000n,
+    },
+  });
+  const tempDealerId = String(tempDealer.id);
+  const tempProduct = await prisma.product.create({
+    data: { name: 'IT Temporary Flask', variants: { create: { catalogueNumber: 'IT-TEMP-5', sku: 'IT-TEMP-V', packSize: 5 } } },
+    include: { variants: true },
+  });
+  const [variant] = tempProduct.variants;
+  const publicIdFor = (id) => ['sapoms/ledger-bills', id, 'invoice-a1b2c3d4'].join('/');
+  const pdfFor = (id) => ({
+    name: 'invoice.pdf', publicId: publicIdFor(id),
+    url: 'https://res.cloudinary.com/it-temporary-ledger/raw/upload/v123/' + publicIdFor(id),
+  });
+  const draftInput = {
+    requestKey: randomUUID(), items: [{ variantId: String(variant.id), quantityPacks: 2 }],
+    keepPdfIds: [], pdfFiles: [pdfFor(tempDealerId)],
+  };
+  const dues = async () => (await getCollectiveLedger(accountant)).find((row) => row.Dealer_Id === tempDealerId).pendingDues;
+  const credit = () => getDealerCreditStatus(prisma, { ...tempDealer, wallet: null });
+  let draft;
+  await check('an accountant can search, save a draft once, and leave ledger balances alone', async () => {
+    for (const term of ['flask', 'IT-TEMP-V', 'it-temp-5']) {
+      const products = await searchTemporaryBillProducts(accountant, tempDealerId, term);
+      assert.equal(products[0].variantId, String(variant.id));
+      assert.equal(products[0].packSize, 5);
+    }
+    const [first, replay] = await Promise.all([
+      createTemporaryBill(accountant, tempDealerId, draftInput), createTemporaryBill(accountant, tempDealerId, draftInput),
+    ]);
+    draft = first;
+    assert.equal(first.id, replay.id);
+    assert.equal(await dues(), 0);
+    assert.equal((await credit()).usedPaise, 0n);
+    assert.equal((await listUnpaidBills({ id: tempDealer.id })).length, 0);
+    assert.equal((await getDealerLedger(accountant, tempDealerId)).bills.length, 0);
+    assert.deepEqual(await listTemporaryBills(accountant, tempDealerId), [draft]);
+  });
+
+  await check('temporary bills enforce role, dealer and PDF ownership', async () => {
+    const admin = { ...accountant, role: 'ADMIN' };
+    assert.equal(await statusOf(listTemporaryBills(admin, tempDealerId)), 403);
+    assert.equal(await statusOf(createTemporaryBill(admin, tempDealerId, draftInput)), 403);
+    assert.equal(await statusOf(getTemporaryBillPdf(admin, tempDealerId, draft.id, 0)), 403);
+    assert.equal(await statusOf(getTemporaryBillPdf(accountant, dealerId, draft.id, 0)), 404);
+    assert.equal(await statusOf(editTemporaryBill(accountant, dealerId, draft.id, draftInput)), 404);
+    assert.equal(await statusOf(finalizeTemporaryBill(accountant, dealerId, draft.id, { revision: draft.revision })), 404);
+    assert.equal(await statusOf(createTemporaryBill(accountant, tempDealerId, { ...draftInput, requestKey: randomUUID(), pdfFiles: [pdfFor(dealerId)] })), 400);
+    assert.equal(await statusOf(createTemporaryBill(accountant, tempDealerId, { ...draftInput, requestKey: randomUUID(), pdfFiles: [] })), 400);
+    assert.equal((await getTemporaryBillPdf(accountant, tempDealerId, draft.id, 0)).url, draftInput.pdfFiles[0].url);
+  });
+
+  await check('draft edits preserve original catalogue snapshots and detect stale revisions', async () => {
+    await prisma.productVariant.update({ where: { id: variant.id }, data: { active: false, packSize: 9 } });
+    assert.deepEqual(await searchTemporaryBillProducts(accountant, tempDealerId, 'IT-TEMP-V'), []);
+    const edit = { revision: draft.revision, items: [{ variantId: String(variant.id), quantityPacks: 3 }], keepPdfIds: [publicIdFor(tempDealerId)] };
+    assert.equal(await statusOf(editTemporaryBill(accountant, tempDealerId, draft.id, { ...edit, keepPdfIds: [] })), 400);
+    const changed = await editTemporaryBill(accountant, tempDealerId, draft.id, edit);
+    assert.equal(changed.items[0].packSize, 5);
+    assert.equal(changed.items[0].quantityPacks, 3);
+    assert.equal(await statusOf(editTemporaryBill(accountant, tempDealerId, draft.id, edit)), 409);
+    draft = changed;
+  });
+
+  await check('finalization rejects an existing invoice number, retries as one invoice, and posts the exact balance', async () => {
+    await prisma.ledgerBill.create({
+      data: { dealerId: tempDealer.id, orderNumber: '', billNumber: 'IT-TEMP-DUP', billDate: day('2026-10-15') },
+    });
+    const input = { revision: draft.revision, billNumber: 'IT-TEMP-DUP', billDate: '2026-10-14', billAmount: '1250.75' };
+    assert.equal(await statusOf(finalizeTemporaryBill(accountant, tempDealerId, draft.id, input)), 409);
+    assert.equal((await listTemporaryBills(accountant, tempDealerId))[0].id, draft.id);
+    assert.equal(await dues(), 0);
+    const next = { ...input, billNumber: 'IT-TEMP-FINAL' };
+    const [first, replay] = await Promise.all([
+      finalizeTemporaryBill(accountant, tempDealerId, draft.id, next), finalizeTemporaryBill(accountant, tempDealerId, draft.id, next),
+    ]);
+    assert.equal(first.id, replay.id);
+    assert.equal(first.items[0].quantityPacks, 3);
+    assert.equal(first.pdfFiles[0].name, 'invoice.pdf');
+    const stored = await prisma.ledgerBill.findUniqueOrThrow({ where: { id: BigInt(first.id) }, include: { shipments: true } });
+    assert.equal(stored.isStandalone, true);
+    assert.equal(stored.orderId, null);
+    assert.equal(stored.orderNumber, '');
+    assert.deepEqual(stored.shipments, []);
+    assert.deepEqual(await listTemporaryBills(accountant, tempDealerId), []);
+    assert.equal(await statusOf(editTemporaryBill(accountant, tempDealerId, draft.id, { revision: draft.revision })), 409);
+    assert.equal(await dues(), 1250.75);
+    assert.equal((await credit()).usedPaise, 125075n);
+    assert.equal((await getDealerLedger(accountant, tempDealerId)).summary.totalDebit, 1250.75);
+    assert.equal((await getDealerLedger(accountant, tempDealerId)).bills.find(({ id }) => id === first.id).items[0].packSize, 5);
+    assert.deepEqual((await listUnpaidBills({ id: tempDealer.id })).map((bill) => bill.billNo), ['IT-TEMP-FINAL']);
+
+    await setLedgerBillCreditNote(accountant, tempDealerId, { billId: first.id, creditNote: 50, reason: 'IT adjustment' });
+    await recordLedgerPayment(accountant, tempDealerId, { billId: first.id, amount: 100, idempotencyKey: 'it-temp-payment' });
+    assert.equal(await dues(), 1100.75);
+    assert.equal((await credit()).usedPaise, 110075n);
+    assert.equal((await getDealerLedger(accountant, tempDealerId)).summary.netBalance, 1100.75);
   });
 
   if (process.env.IT_KEEP_DB === '1') console.log(`\nKept ${DB_NAME}.`);

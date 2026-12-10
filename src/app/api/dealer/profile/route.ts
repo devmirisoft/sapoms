@@ -5,6 +5,7 @@ import { requireAuth } from "@/server/auth/session";
 import { mapDealerProfileAliases } from "@/server/modules/profiles/profile-aliases";
 import { staffRoleLabel, resolveStaffRoleKey } from "@/lib/staffRoleLabel";
 import { PHONE_ERROR, normalizePhone } from "@/lib/fieldRules";
+import { parseSignatureImage } from "@/server/terms-signatures";
 
 export const runtime = "nodejs";
 
@@ -118,7 +119,8 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       status: true,
-      data: { ...mapDealerProfileAliases(dealer), assignedStaff: contacts.staff, asm: contacts.asm, rsm: contacts.rsm },
+      // The signature stays out of mapDealerProfileAliases so dealer lists don't carry it.
+      data: { ...mapDealerProfileAliases(dealer), Dealer_Signature: dealer.signatureImage || "", assignedStaff: contacts.staff, asm: contacts.asm, rsm: contacts.rsm },
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[GET /api/dealer/profile]", error);
@@ -134,6 +136,14 @@ export async function PATCH(request: NextRequest) {
     const input = body && typeof body === "object" ? body as Record<string, unknown> : {};
     const phone = normalizePhone(bodyText(input, ["Dealer_Number", "phone"]));
     if (phone && phone.length !== 10) return NextResponse.json({ success: false, message: PHONE_ERROR }, { status: 400 });
+    // Sent only when changed: a PNG data URL, or empty to remove it.
+    let signatureImage: string | null | undefined;
+    if ("Dealer_Signature" in input) {
+      signatureImage = input.Dealer_Signature ? parseSignatureImage(input.Dealer_Signature) : null;
+      if (input.Dealer_Signature && !signatureImage) {
+        return NextResponse.json({ success: false, message: "Signature image is invalid or too large" }, { status: 400 });
+      }
+    }
     // Password changes go through POST /api/dealer/password only - it validates,
     // requires the current password, and revokes the dealer's other sessions.
     await prisma.$transaction(async (tx) => {
@@ -145,6 +155,7 @@ export async function PATCH(request: NextRequest) {
           city: bodyText(input, ["Dealer_City", "city"], 160) || null,
           address: bodyText(input, ["Dealer_Address", "address"], 1000) || null,
           pincode: bodyText(input, ["Dealer_Pincode", "pincode"], 40) || null,
+          signatureImage,
         },
       });
       const email = bodyText(input, ["Dealer_Email", "email"], 300);

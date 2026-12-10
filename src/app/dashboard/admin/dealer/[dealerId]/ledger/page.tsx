@@ -464,6 +464,7 @@ export default function DealerLedgerPage() {
 
         <DealerBillsPanel
           dealerId={dealerId}
+          dealerName={ledgerData?.dealer?.Dealer_Name}
           bills={ledgerData?.bills || []}
           credit={walletData?.credit ?? null}
           canManageBills={canManageLedgerEntries}

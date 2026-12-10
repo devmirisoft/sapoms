@@ -40,6 +40,26 @@ function readDealerSession(): DealerSession | null {
 
 const MIN_PASSWORD_LENGTH = 10;
 
+// A photo or scan of a signature as a small PNG data URL: scaled to fit 600x200 and its
+// light paper background made transparent, so it sits cleanly on documents and stays under
+// the server's 300 KB cap. ponytail: fixed brightness cutoff; add a slider if dim photos lose ink.
+async function signatureFromFile(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 600 / bitmap.width, 200 / bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = pixels.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] > 170) d[i + 3] = 0;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas.toDataURL("image/png");
+}
+
 function ChangePasswordSection() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -146,6 +166,8 @@ export default function DealerProfilePage() {
   const [address, setAddress] = useState("");
   const [pincode, setPincode] = useState("");
   const [image, setImage] = useState<File | null>(null);
+  const [signature, setSignature] = useState("");
+  const [signatureChanged, setSignatureChanged] = useState(false);
   const [contacts, setContacts] = useState<DealerContact[]>([]);
 
   useEffect(() => {
@@ -169,6 +191,7 @@ export default function DealerProfilePage() {
         setCity(data.Dealer_City || "");
         setAddress(data.Dealer_Address || "");
         setPincode(data.Dealer_Pincode || "");
+        setSignature(data.Dealer_Signature || "");
         // Assigned staff first, then the ASM and RSM they roll up to; the API
         // already excludes anyone listed twice across those three fields.
         const team: DealerContact[] = [
@@ -198,15 +221,18 @@ export default function DealerProfilePage() {
       const response = await fetch("/api/dealer/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ Dealer_Name: name, Dealer_Email: email, Dealer_Number: number, Dealer_City: city, Dealer_Address: address, Dealer_Pincode: pincode }),
+        body: JSON.stringify({
+          Dealer_Name: name, Dealer_Email: email, Dealer_Number: number, Dealer_City: city, Dealer_Address: address, Dealer_Pincode: pincode,
+          ...(signatureChanged ? { Dealer_Signature: signature } : {}),
+        }),
       });
       const payload = await response.json();
       if (!response.ok || !payload.success) throw new Error(payload.message || "Update failed");
       void refreshCurrentUser();
       showToast("success", payload?.msg || "Dealer profile updated");
       setTimeout(() => window.location.reload(), 700);
-    } catch {
-      showToast("error", "Failed to update dealer profile");
+    } catch (error) {
+      showToast("error", error instanceof Error && error.message !== "Update failed" ? error.message : "Failed to update dealer profile");
     } finally {
       setIsSaving(false);
     }
@@ -303,6 +329,49 @@ export default function DealerProfilePage() {
               </span>
               <input type="file" accept="image/*" className="hidden" onChange={(event) => setImage(event.target.files?.[0] || null)} />
             </label>
+          </section>
+
+          <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h2 className="mb-5 border-b border-gray-100 pb-3 text-sm font-semibold uppercase tracking-wide text-gray-700">
+              Signature
+            </h2>
+            {signature && (
+              <div className="mb-4 flex items-end justify-between gap-4 rounded-lg border border-gray-200 bg-white p-4">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={signature} alt="Your signature" className="max-h-24 max-w-full object-contain" />
+                <button
+                  type="button"
+                  onClick={() => { setSignature(""); setSignatureChanged(true); }}
+                  className="text-xs text-gray-500 underline hover:text-red-600"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-4 text-sm text-gray-600 hover:border-brand-300 hover:bg-brand-50">
+              <span className="flex items-center gap-2">
+                <Upload className="h-4 w-4" />
+                {signature ? "Replace signature" : "Upload signature"}
+              </span>
+              <span className="text-xs text-gray-400">Sign on white paper, then upload a photo or scan</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  try {
+                    setSignature(await signatureFromFile(file));
+                    setSignatureChanged(true);
+                  } catch {
+                    showToast("error", "Could not read that image");
+                  }
+                }}
+              />
+            </label>
+            {signatureChanged && <p className="mt-2 text-xs text-gray-500">Click Save Changes to keep this signature.</p>}
           </section>
 
           <div className="flex justify-end gap-3 pb-6">

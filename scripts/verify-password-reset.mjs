@@ -67,7 +67,7 @@ try {
   console.log(`Creating ${DB_NAME} …`);
   await server.$executeRawUnsafe(`CREATE DATABASE "${DB_NAME}"`);
   const migrate = spawnSync(process.execPath, [resolvePath(ROOT, 'node_modules/prisma/build/index.js'), 'migrate', 'deploy'], {
-    cwd: ROOT, env: { ...process.env, DATABASE_URL: TEST_URL }, encoding: 'utf8',
+    cwd: ROOT, env: { ...process.env, DATABASE_URL: TEST_URL, DIRECT_URL: TEST_URL }, encoding: 'utf8', // prisma.config.ts migrates DIRECT_URL first
   });
   if (migrate.status !== 0) throw new Error(`Migrations failed; nothing else can run.\n${migrate.stdout}\n${migrate.stderr}`);
 

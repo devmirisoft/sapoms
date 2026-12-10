@@ -420,6 +420,8 @@ model DealerProfile {
   // Off = the dealer never sees a T&C document: no login gate, page or update notice.
   termsActive      Boolean   @default(true) @map("terms_active")
   imageUrl         String?   @map("image_url")
+  // PNG data URL the dealer uploads on their profile page.
+  signatureImage   String?   @map("signature_image") @db.Text
   region           SalesRegion?
   rsmUserId        BigInt?   @map("rsm_user_id")
   createdByUserId  BigInt?   @map("created_by_user_id")
@@ -432,6 +434,7 @@ model DealerProfile {
   createdBy              User?                   @relation("DealerCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
   orders                 Order[]
   ledgerBills            LedgerBill[]
+  temporaryBills         TemporaryLedgerBill[]
   wallet                 DealerWallet?
   walletTransactions     WalletTransaction[]
   orderDrafts            OrderDraft[]
@@ -810,7 +813,8 @@ model LedgerBill {
 
   orderNumber String @map("order_number")
   // The invoice's own number, when the accountant records one.
-  billNumber  String? @map("bill_number")
+  billNumber   String? @map("bill_number")
+  isStandalone Boolean @default(false) @map("is_standalone")
 
   billAmountPaise BigInt  @default(0) @map("bill_amount_paise")
   gstPercent      Decimal @default(0) @map("gst_percent") @db.Decimal(7, 4)
@@ -843,6 +847,7 @@ model LedgerBill {
   // The shipments this bill invoiced; Dispatch Tracking reads billed from here.
   shipments              OrderShipment[]
   paymentCorrections     PaymentCorrectionRequest[]
+  temporaryBill          TemporaryLedgerBill?
 
   // No unique on orderNumber: a partially dispatched order is invoiced once per
   // dispatch, each bill with its own credit-days clock.
@@ -850,6 +855,39 @@ model LedgerBill {
   @@index([dealerId, billDate])
   @@index([orderId])
   @@map("ledger_bills")
+}
+
+model TemporaryLedgerBill {
+  id           BigInt   @id @default(autoincrement())
+  dealerId     BigInt   @map("dealer_id")
+  requestKey   String   @map("request_key") @db.Uuid
+  revision     Int      @default(1)
+  pdfFiles     Json     @map("pdf_files")
+  ledgerBillId BigInt?  @unique @map("ledger_bill_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealer     DealerProfile         @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  ledgerBill LedgerBill?           @relation(fields: [ledgerBillId], references: [id], onDelete: Restrict)
+  items      TemporaryLedgerBillItem[]
+
+  @@unique([dealerId, requestKey])
+  @@index([dealerId, ledgerBillId])
+  @@map("temporary_ledger_bills")
+}
+
+model TemporaryLedgerBillItem {
+  temporaryBillId BigInt @map("temporary_bill_id")
+  variantId       BigInt @map("variant_id")
+  productName     String @map("product_name")
+  catalogueNumber String @map("catalogue_number")
+  packSize        Int    @map("pack_size")
+  quantityPacks   Int    @map("quantity_packs")
+
+  temporaryBill TemporaryLedgerBill @relation(fields: [temporaryBillId], references: [id], onDelete: Cascade)
+
+  @@id([temporaryBillId, variantId])
+  @@map("temporary_ledger_bill_items")
 }
 
 model OrderItem {
