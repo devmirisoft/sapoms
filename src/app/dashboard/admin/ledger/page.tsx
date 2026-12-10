@@ -1128,7 +1128,8 @@ function FragmentRow({
                 </div>
                 {canManageLedgerEntries && (
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button>
+                    {/* Temporary bills hidden for now.
+                    <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button> */}
                     <button type="button" onClick={onAddBill} disabled={isLoadingDetails} className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
                       Add Invoice
                     </button>
@@ -1141,10 +1142,10 @@ function FragmentRow({
                   </span>
                 )}
               </div>
-              {canManageLedgerEntries && (
+              {/* {canManageLedgerEntries && (
                 <TemporaryBills dealerId={dealer.Dealer_Id} dealerName={dealer.Dealer_Name} creating={creatingTemporaryBill}
                   onCloseCreate={() => setCreatingTemporaryBill(false)} onFinalized={onTemporaryFinalized} />
-              )}
+              )} */}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">

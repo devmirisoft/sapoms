@@ -212,7 +212,7 @@ export function InvoiceModeSelect({ mode, onChange }: { mode: InvoiceMode; onCha
       <span className={labelClass}>Invoice type</span>
       <select value={mode} onChange={(event) => onChange(event.target.value as InvoiceMode)} className={inputClass}>
         <option value="shipments">With dispatch</option>
-        <option value="order">Order without dispatch</option>
+        {/* <option value="order">Order without dispatch</option> */}
         <option value="standalone">Standalone invoice (no order or dispatch)</option>
       </select>
     </label>
@@ -729,17 +729,18 @@ export default function DealerBillsPanel({
             </div>
             {canManageBills && (
               <div className="flex flex-wrap justify-end gap-2">
-                <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button>
+                {/* Temporary bills hidden for now.
+                <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button> */}
                 <button type="button" onClick={openInvoice} className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500">
                   <Plus className="h-4 w-4" /> Add Invoice
                 </button>
               </div>
             )}
           </div>
-          {canManageBills && (
+          {/* {canManageBills && (
             <TemporaryBills dealerId={dealerId} dealerName={dealerName} creating={creatingTemporaryBill}
               onCloseCreate={() => setCreatingTemporaryBill(false)} onFinalized={() => { void onChanged() }} />
-          )}
+          )} */}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
