@@ -9,6 +9,7 @@ export default defineConfig({
   },
 
   datasource: {
-    url: env("DATABASE_URL"),
+    // CLI (migrate) needs a direct connection; pgbouncer transaction pooling hangs it. App runtime uses DATABASE_URL.
+    url: process.env.DIRECT_URL || env("DATABASE_URL"),
   },
 });

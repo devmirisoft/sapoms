@@ -213,7 +213,8 @@ export default function Form({
   mode?: "create" | "edit";
   role?: "staff" | "admin";
 }) {
-  void role;
+  // Admins/NSMs view submissions read-only; the API rejects their PUTs too.
+  const readOnly = role === "admin";
 
   const isEdit = mode === "edit" && Boolean(submission?.id);
 
@@ -508,6 +509,7 @@ export default function Form({
         onSubmit={submit}
         className="mx-auto w-full max-w-[1840px] overflow-visible rounded-2xl border border-slate-200 bg-white px-8 py-8 shadow-xl shadow-slate-900/10"
       >
+        <fieldset disabled={readOnly} className="contents">
         <div className="flex flex-col gap-4 rounded-xl bg-[#12508C]/5 px-6 py-5 md:flex-row md:items-center">
           <div className="flex flex-col items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -947,6 +949,9 @@ export default function Form({
         </div>
         <div className="h-[3px] rounded" style={{ background: BLUE }} />
 
+        </fieldset>
+
+        {readOnly ? null : (
         <div className="mt-6 flex justify-end">
           <button
             type="submit"
@@ -965,6 +970,7 @@ export default function Form({
             )}
           </button>
         </div>
+        )}
       </form>
     </div>
   );

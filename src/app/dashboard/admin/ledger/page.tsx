@@ -19,8 +19,10 @@ import {
   X,
 } from 'lucide-react'
 import { formatDisplayOrderNumber } from '@/lib/orderDisplay'
-import { EditBillModal, InvoiceOrderPicker, invoiceAmountFor, loadBillableShipments, ShipmentPicker, type BillableShipment } from '@/components/ledger/DealerBillsPanel'
-import { invoiceLink } from '@/lib/invoiceLink'
+import { EditBillModal, InvoiceModeSelect, InvoiceOrderPicker, invoiceLabel, invoiceAmountFor, loadBillableShipments, ShipmentPicker, type BillableShipment } from '@/components/ledger/DealerBillsPanel'
+import { BillProductDetails, TemporaryBills, temporaryBillButton } from '@/components/ledger/TemporaryBills'
+import type { TemporaryBillItem } from '@/lib/temporaryBill'
+import { invoiceLink, type InvoiceMode } from '@/lib/invoiceLink'
 import { getCurrentRole } from '@/lib/currentUser'
 import { showToast } from "@/components/ui/toast";
 
@@ -76,6 +78,7 @@ type BillPdf = {
 }
 
 type Bill = {
+  isStandalone?: boolean
   id: string
   dealerId: string
   orderNumber: string
@@ -93,6 +96,7 @@ type Bill = {
   creditNoteReason?: string
   lastPaymentDate?: string
   extraCreditDays?: number
+  items?: TemporaryBillItem[]
 }
 
 type DealerTerms = 'credit' | 'advance'
@@ -109,7 +113,8 @@ const DEFAULT_CREDIT_DAYS = 60
 const PAYMENT_MODES = ['Cash', 'Cheque', 'NEFT', 'UPI', 'IMPF']
 const EMPTY_BILL_FORM = {
   shipmentIds: [] as string[],
-  orderWithoutDispatch: null as string | null,
+  mode: 'shipments' as InvoiceMode,
+  orderWithoutDispatch: '',
   billNumber: '',
   billAmount: '',
   gstPercent: '18',
@@ -407,12 +412,18 @@ export default function DealerLedgerShellPage() {
     const gst = Number(billForm.gstPercent)
 
     const picked = (billDealerShipments ?? []).filter((shipment) => billForm.shipmentIds.includes(shipment.id))
-    const link = invoiceLink(billForm.orderWithoutDispatch, picked)
+    const link = invoiceLink(billForm.mode, billForm.orderWithoutDispatch, picked)
     if (!link || !(amount > 0) || gst < 0 || !billForm.billDate) {
-      showToast('error', billForm.orderWithoutDispatch === null ? 'Select shipments and enter the amount and date' : 'Select an order and enter the amount and date')
+      showToast('error', billForm.mode === 'shipments'
+        ? 'Select shipments and enter the amount and date'
+        : billForm.mode === 'order' ? 'Select an order and enter the amount and date' : 'Enter the invoice amount and date')
       return
     }
 
+    if (billForm.mode === 'standalone' && !billForm.billNumber.trim()) {
+      showToast('error', 'Enter the invoice number')
+      return
+    }
     setIsSavingBill(true)
 
     try {
@@ -461,7 +472,7 @@ export default function DealerLedgerShellPage() {
       setExpandedDealerId(billDealer.Dealer_Id)
       void queryClient.invalidateQueries({ queryKey: ['dealer-ledger-shell'] })
       closeBillModal()
-      showToast('success', billForm.orderWithoutDispatch === null ? 'Bill saved' : 'Bill saved without dispatch')
+      showToast('success', 'Bill saved')
     } catch (billError) {
       console.error('[ledger bill]', billError)
       showToast('error', axios.isAxiosError(billError) ? billError.response?.data?.message || 'Could not save bill' : 'Could not save bill')
@@ -505,8 +516,8 @@ export default function DealerLedgerShellPage() {
         amount,
         paymentMode: paymentForm.paymentMode,
         paymentDate: paymentForm.paymentDate,
-        referenceId: paymentForm.reference || paymentTarget.bill.orderNumber,
-        narration: paymentForm.notes || `Payment against bill ${paymentTarget.bill.orderNumber}`,
+        referenceId: paymentForm.reference || (paymentTarget.bill.isStandalone ? paymentTarget.bill.billNumber : paymentTarget.bill.orderNumber),
+        narration: paymentForm.notes || `Payment against bill ${paymentTarget.bill.isStandalone ? paymentTarget.bill.billNumber : paymentTarget.bill.orderNumber}`,
       })
 
       const savedBill: Bill | undefined = response.data?.bill
@@ -672,6 +683,13 @@ export default function DealerLedgerShellPage() {
                         onExpand={() => handleExpand(dealer)}
                         canManageLedgerEntries={canManageLedgerEntries}
                         onAddBill={() => openBillModal(dealer)}
+                        onTemporaryFinalized={(bill) => {
+                          setBillsByDealer((prev) => ({
+                            ...prev,
+                            [dealer.Dealer_Id]: [bill, ...(prev[dealer.Dealer_Id] ?? []).filter(({ id }) => id !== bill.id)],
+                          }))
+                          void queryClient.invalidateQueries({ queryKey: ['dealer-ledger-shell'] })
+                        }}
                         onPayment={(bill) => openPaymentModal(dealer, bill)}
                         onEdit={(bill) => setEditTarget({ dealer, bill })}
                         onViewPdfs={(bill) => setPdfTarget({ dealer, bill })}
@@ -716,21 +734,18 @@ export default function DealerLedgerShellPage() {
       {billDealer && (
         <ModalShell title="Add Invoice" onClose={closeBillModal}>
           <form onSubmit={submitBill} className="space-y-4">
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={billForm.orderWithoutDispatch !== null} onChange={(event) => {
-                const orderWithoutDispatch = event.target.checked ? '' : null
-                setBillForm((prev) => ({ ...prev, orderWithoutDispatch, shipmentIds: [], billAmount: '' }))
-                setOrderDropdownOpen(false)
-              }} />
-              Without dispatch
-            </label>
-            {billForm.orderWithoutDispatch !== null ? (
+            <InvoiceModeSelect mode={billForm.mode} onChange={(mode) => {
+              setBillForm((prev) => ({ ...prev, mode, orderWithoutDispatch: '', shipmentIds: [], billAmount: '' }))
+              setOrderDropdownOpen(false)
+            }} />
+            {billForm.mode === 'order' && (
               <InvoiceOrderPicker
                 dealerId={billDealer.Dealer_Id}
                 orderNumber={billForm.orderWithoutDispatch}
                 onSelect={(orderWithoutDispatch) => setBillForm((prev) => ({ ...prev, orderWithoutDispatch }))}
               />
-            ) : (
+            )}
+            {billForm.mode === 'shipments' && (
               <div>
                 <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500">
                   Shipments to bill
@@ -788,7 +803,8 @@ export default function DealerLedgerShellPage() {
             </div>
 
             <FormField
-              label="Invoice No. (optional)"
+              label={billForm.mode === 'standalone' ? 'Invoice No.' : 'Invoice No. (optional)'}
+              required={billForm.mode === 'standalone'}
               value={billForm.billNumber}
               onChange={(value) => setBillForm((prev) => ({ ...prev, billNumber: value }))}
             />
@@ -797,7 +813,7 @@ export default function DealerLedgerShellPage() {
               <FormField
                 label="Invoice Date"
                 type="date"
-                min={new Date().toISOString().slice(0, 10)}
+                min={billForm.mode === 'standalone' ? undefined : new Date().toISOString().slice(0, 10)}
                 value={billForm.billDate}
                 onChange={(value) => setBillForm((prev) => ({ ...prev, billDate: value }))}
                 required
@@ -847,7 +863,7 @@ export default function DealerLedgerShellPage() {
         >
           <div className="space-y-3">
             <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-              Order {billOrders(pdfTarget.bill)} -{formatAmount(pdfTarget.bill.billAmount)} - {formatDate(pdfTarget.bill.billDate)}
+              {invoiceLabel(pdfTarget.bill)} -{formatAmount(pdfTarget.bill.billAmount)} - {formatDate(pdfTarget.bill.billDate)}
             </div>
 
             {billPdfs(pdfTarget.bill).length === 0 ? (
@@ -897,7 +913,7 @@ export default function DealerLedgerShellPage() {
             const dealerId = editTarget.dealer.Dealer_Id
             setBillsByDealer((prev) => ({
               ...prev,
-              [dealerId]: (prev[dealerId] || []).map((bill) => (bill.id === saved.id ? saved : bill)),
+              [dealerId]: (prev[dealerId] || []).map((bill) => (bill.id === saved.id ? { ...bill, ...saved } : bill)),
             }))
             queryClient.invalidateQueries({ queryKey: ['dealer-ledger-shell'] })
             setEditTarget(null)
@@ -909,7 +925,7 @@ export default function DealerLedgerShellPage() {
         <ModalShell title="Add Payment" onClose={closePaymentModal}>
           <form onSubmit={submitPayment} className="space-y-4">
             <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-              {paymentTarget.dealer.Dealer_Name} - Invoice for order {paymentTarget.bill.orderNumber}
+              {paymentTarget.dealer.Dealer_Name} - {invoiceLabel(paymentTarget.bill)}
             </div>
             <FormField
               label="Payment Amount"
@@ -1005,6 +1021,7 @@ function FragmentRow({
   onExpand,
   canManageLedgerEntries,
   onAddBill,
+  onTemporaryFinalized,
   onPayment,
   onEdit,
   onViewPdfs,
@@ -1020,10 +1037,12 @@ function FragmentRow({
   onExpand: () => void
   canManageLedgerEntries: boolean
   onAddBill: () => void
+  onTemporaryFinalized: (bill: Bill) => void
   onPayment: (bill: Bill) => void
   onEdit: (bill: Bill) => void
   onViewPdfs: (bill: Bill) => void
 }) {
+  const [creatingTemporaryBill, setCreatingTemporaryBill] = useState(false)
   return (
     <>
       <tr className="hover:bg-gray-50">
@@ -1108,9 +1127,13 @@ function FragmentRow({
                   </p>
                 </div>
                 {canManageLedgerEntries && (
-                  <button type="button" onClick={onAddBill} disabled={isLoadingDetails} className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
-                    Add Invoice
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    {/* Temporary bills hidden for now.
+                    <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button> */}
+                    <button type="button" onClick={onAddBill} disabled={isLoadingDetails} className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                      Add Invoice
+                    </button>
+                  </div>
                 )}
                 {isLoadingDetails && (
                   <span className="inline-flex items-center gap-2 text-xs font-medium text-brand-600">
@@ -1119,6 +1142,10 @@ function FragmentRow({
                   </span>
                 )}
               </div>
+              {/* {canManageLedgerEntries && (
+                <TemporaryBills dealerId={dealer.Dealer_Id} dealerName={dealer.Dealer_Name} creating={creatingTemporaryBill}
+                  onCloseCreate={() => setCreatingTemporaryBill(false)} onFinalized={onTemporaryFinalized} />
+              )} */}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -1166,7 +1193,8 @@ function FragmentRow({
                       return (
                         <tr key={bill.id} className="hover:bg-gray-50">
                           <td className="px-4 py-3 font-mono text-xs font-semibold text-brand-600">
-                            {billOrders(bill)}
+                            {bill.isStandalone ? invoiceLabel(bill) : billOrders(bill)}
+                            <BillProductDetails items={bill.items} />
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>

@@ -52,7 +52,7 @@ try {
   await server.$executeRawUnsafe(`CREATE DATABASE "${DB_NAME}"`);
 
   const migrate = spawnSync(process.execPath, [resolvePath(ROOT, 'node_modules/prisma/build/index.js'), 'migrate', 'deploy'], {
-    cwd: ROOT, env: { ...process.env, DATABASE_URL: TEST_URL }, encoding: 'utf8',
+    cwd: ROOT, env: { ...process.env, DATABASE_URL: TEST_URL, DIRECT_URL: TEST_URL }, encoding: 'utf8', // prisma.config.ts migrates DIRECT_URL first
   });
   await check('7', 'the full migration chain (incl. product_disable_note) applies to an empty database', async () => {
     assert.equal(migrate.status, 0, `${migrate.stdout}\n${migrate.stderr}`);

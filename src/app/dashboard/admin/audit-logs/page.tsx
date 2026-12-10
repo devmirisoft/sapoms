@@ -223,7 +223,6 @@ function DetailDrawer({ log, onClose }: { log: AuditLog; onClose: () => void }) 
             <DetailField label="Request ID">
               <span className="break-all text-xs">{log.requestId || "—"}</span>
             </DetailField>
-            <DetailField label="Session user">{log.actorId || "—"}</DetailField>
           </dl>
 
           {log.metadata && Object.keys(log.metadata).length ? (

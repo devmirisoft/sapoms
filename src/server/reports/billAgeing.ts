@@ -16,7 +16,7 @@ export async function listUnpaidBills(dealer: Prisma.DealerProfileWhereInput = {
       dealer: { deletedAt: null, ...dealer },
     },
     select: {
-      orderNumber: true, billDate: true, billAmountPaise: true, paidAmountPaise: true, extraCreditDays: true,
+      orderNumber: true, billNumber: true, isStandalone: true, billDate: true, billAmountPaise: true, paidAmountPaise: true, extraCreditDays: true,
       dealer: { select: { id: true, businessName: true, creditDays: true } },
     },
     orderBy: [{ dealer: { businessName: "asc" } }, { billDate: "asc" }, { id: "asc" }],
@@ -42,7 +42,7 @@ export async function listUnpaidBills(dealer: Prisma.DealerProfileWhereInput = {
       dealerId: bill.dealer.id.toString(),
       name: bill.dealer.businessName,
       creditDays: creditDays + bill.extraCreditDays,
-      billNo: bill.orderNumber.split(",").map((key) => key.trim()).filter(Boolean).map((key) => numbers.get(key) ?? formatDisplayOrderNumber(key)).join(", "),
+      billNo: bill.isStandalone ? bill.billNumber ?? "" : bill.orderNumber.split(",").map((key) => key.trim()).filter(Boolean).map((key) => numbers.get(key) ?? formatDisplayOrderNumber(key)).join(", "),
       billDate: bill.billDate.toISOString().slice(0, 10),
       billAmount: fromPaise(bill.billAmountPaise),
       unpaidAmount: fromPaise(bill.billAmountPaise - bill.paidAmountPaise),

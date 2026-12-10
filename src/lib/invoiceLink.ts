@@ -1,10 +1,14 @@
+export type InvoiceMode = "shipments" | "order" | "standalone";
+
 export function invoiceLink(
-  orderWithoutDispatch: string | null,
+  mode: InvoiceMode,
+  orderNumber: string,
   shipments: { orderId: string; id: string }[],
 ) {
-  if (orderWithoutDispatch !== null) {
-    return orderWithoutDispatch
-      ? { withoutDispatch: true, orderNumbers: [orderWithoutDispatch], shipmentIds: [] }
+  if (mode === "standalone") return { standalone: true };
+  if (mode === "order") {
+    return orderNumber
+      ? { withoutDispatch: true, orderNumbers: [orderNumber], shipmentIds: [] }
       : null;
   }
   return shipments.length > 0

@@ -3,7 +3,9 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { useQuery } from '@tanstack/react-query'
-import { invoiceLink } from '@/lib/invoiceLink'
+import { BillProductDetails, TemporaryBills, temporaryBillButton } from './TemporaryBills'
+import type { TemporaryBillItem } from '@/lib/temporaryBill'
+import { invoiceLink, type InvoiceMode } from '@/lib/invoiceLink'
 import { CreditCard, FilePlus, FileText, Loader2, Pencil, Plus, RotateCcw, X } from 'lucide-react'
 import DateInput from '@/components/ui/date-input'
 import { showToast } from '@/components/ui/toast'
@@ -18,6 +20,7 @@ export type InvoicePrefill = {
 }
 
 export type LedgerBill = {
+  isStandalone?: boolean
   id: string
   dealerId: string
   /** The orders as stored on the bill (legacy or row ids): the matching key, never shown. */
@@ -38,6 +41,7 @@ export type LedgerBill = {
   creditNoteReason?: string
   lastPaymentDate?: string
   extraCreditDays?: number
+  items?: TemporaryBillItem[]
 }
 
 export type CreditSnapshot = {
@@ -202,6 +206,23 @@ function formatDate(date: Date) {
   return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}/${date.getFullYear()}`
 }
 
+export function InvoiceModeSelect({ mode, onChange }: { mode: InvoiceMode; onChange: (mode: InvoiceMode) => void }) {
+  return (
+    <label className="block">
+      <span className={labelClass}>Invoice type</span>
+      <select value={mode} onChange={(event) => onChange(event.target.value as InvoiceMode)} className={inputClass}>
+        <option value="shipments">With dispatch</option>
+        {/* <option value="order">Order without dispatch</option> */}
+        <option value="standalone">Standalone invoice (no order or dispatch)</option>
+      </select>
+    </label>
+  )
+}
+
+export function invoiceLabel(bill: Pick<LedgerBill, 'isStandalone' | 'billNumber' | 'orderNumber' | 'orderLabel'>) {
+  return bill.isStandalone ? `Standalone invoice #${bill.billNumber}` : `Invoice for order ${billOrders(bill)}`
+}
+
 function billOrders(bill: Pick<LedgerBill, 'orderNumber' | 'orderLabel'>) {
   return bill.orderLabel || formatDisplayOrderNumber(bill.orderNumber)
 }
@@ -303,7 +324,7 @@ export function EditBillModal({ dealerId, bill, creditDays, onClose, onSaved }: 
     <Modal title="Edit Invoice" onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-          Invoice for order {billOrders(bill)}
+          {invoiceLabel(bill)}
           {bill.paidAmount > 0 && ` · ${formatAmount(bill.paidAmount)} already paid, so the amount can't go below that`}
         </div>
         <div className="grid grid-cols-2 gap-4">
@@ -317,8 +338,8 @@ export function EditBillModal({ dealerId, bill, creditDays, onClose, onSaved }: 
             <input type="number" min="0" step="0.01" value={form.gst} onChange={set('gst')} className={inputClass} required />
           </label>
           <label className="block">
-            <span className={labelClass}>Invoice no. <span className="normal-case italic text-gray-400">(optional)</span></span>
-            <input value={form.billNumber} onChange={set('billNumber')} maxLength={60} className={inputClass} />
+            <span className={labelClass}>Invoice no. {!bill.isStandalone && <span className="normal-case italic text-gray-400">(optional)</span>}</span>
+            <input required={bill.isStandalone} value={form.billNumber} onChange={set('billNumber')} maxLength={60} className={inputClass} />
           </label>
           <label className="block">
             <span className={labelClass}>Invoice date</span>
@@ -367,6 +388,7 @@ export default function DealerBillsPanel({
   credit,
   canManageBills,
   canExtendCredit,
+  dealerName,
   onChanged,
   prefill = null,
   onInvoiceSaved,
@@ -375,6 +397,7 @@ export default function DealerBillsPanel({
   bills: LedgerBill[]
   credit: CreditSnapshot
   canManageBills: boolean
+  dealerName?: string
   canExtendCredit: boolean
   onChanged: () => Promise<unknown> | void
   /** Dispatch Tracking's "Bill shipment": opens the invoice form for that shipment. */
@@ -384,7 +407,9 @@ export default function DealerBillsPanel({
 }) {
   const [modal, setModal] = useState<null | 'invoice' | 'payment' | 'days' | 'limit' | 'creditNote' | 'correction'>(null)
   const [busy, setBusy] = useState(false)
-  const [orderWithoutDispatch, setOrderWithoutDispatch] = useState<string | null>(null)
+  const [creatingTemporaryBill, setCreatingTemporaryBill] = useState(false)
+  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>('shipments')
+  const [orderWithoutDispatch, setOrderWithoutDispatch] = useState('')
   const [invoiceShipmentIds, setInvoiceShipmentIds] = useState<string[]>([])
   const [invoiceAmount, setInvoiceAmount] = useState('')
   const [invoiceDate, setInvoiceDate] = useState(today)
@@ -438,7 +463,8 @@ export default function DealerBillsPanel({
   }
 
   const openInvoice = () => {
-    setOrderWithoutDispatch(null)
+    setInvoiceMode('shipments')
+    setOrderWithoutDispatch('')
     setInvoiceShipmentIds([])
     setInvoiceAmount('')
     setInvoiceDate(today())
@@ -453,7 +479,8 @@ export default function DealerBillsPanel({
   useEffect(() => {
     if (!prefill || !canManageBills || prefillApplied.current) return
     prefillApplied.current = true
-    setOrderWithoutDispatch(null)
+    setInvoiceMode('shipments')
+    setOrderWithoutDispatch('')
     setInvoiceShipmentIds(prefill.shipmentIds)
     setInvoiceAmount(prefill.amount > 0 ? String(invoiceAmountFor([prefill])) : '')
     setInvoiceDate(today())
@@ -491,9 +518,15 @@ export default function DealerBillsPanel({
       if (shipment) return [shipment]
       return invoiceShipment && prefill?.shipmentIds.includes(id) ? [{ id, orderId: invoiceShipment.orderId }] : []
     })
-    const link = invoiceLink(orderWithoutDispatch, picked)
+    const link = invoiceLink(invoiceMode, orderWithoutDispatch, picked)
     if (!link || !(amount > 0) || !invoiceDate) {
-      showToast('error', orderWithoutDispatch === null ? 'Select shipments and enter the amount and date' : 'Select an order and enter the amount and date')
+      showToast('error', invoiceMode === 'shipments'
+        ? 'Select shipments and enter the amount and date'
+        : invoiceMode === 'order' ? 'Select an order and enter the amount and date' : 'Enter the invoice amount and date')
+      return
+    }
+    if (invoiceMode === 'standalone' && !invoiceBillNumber.trim()) {
+      showToast('error', 'Enter the invoice number')
       return
     }
     run(async () => {
@@ -513,8 +546,9 @@ export default function DealerBillsPanel({
         pdfNames: invoiceFiles.map((file) => file.name),
         pdfFiles,
       })
-      const shipmentMessage = link.shipmentIds.length === 1 ? 'Invoice saved and shipment billed' : 'Invoice saved and shipments billed'
-      showToast('success', orderWithoutDispatch !== null ? 'Invoice saved without dispatch' : shipmentMessage)
+      const shipmentMessage = picked.length === 1 ? 'Invoice saved and shipment billed' : 'Invoice saved and shipments billed'
+      const successMessage = invoiceMode === 'shipments' ? shipmentMessage : 'Invoice saved'
+      showToast('success', successMessage)
       void refreshShipments()
       if (invoiceShipment) onInvoiceSaved?.()
     }, 'Could not save invoice')
@@ -541,8 +575,8 @@ export default function DealerBillsPanel({
         amount,
         paymentMode: payment.mode,
         paymentDate: payment.date,
-        referenceId: (!creditNote && note) || paymentBill.orderNumber,
-        narration: creditNote ? `${note} (bill ${billOrders(paymentBill)})` : `Payment against bill ${billOrders(paymentBill)}`,
+        referenceId: (!creditNote && note) || (paymentBill.isStandalone ? paymentBill.billNumber : paymentBill.orderNumber),
+        narration: creditNote ? `${note} (bill ${paymentBill.isStandalone ? paymentBill.billNumber : billOrders(paymentBill)})` : `Payment against bill ${paymentBill.isStandalone ? paymentBill.billNumber : billOrders(paymentBill)}`,
       })
       showToast('success', creditNote ? 'Credit note recorded' : 'Payment recorded')
     }, 'Could not record payment')
@@ -686,7 +720,7 @@ export default function DealerBillsPanel({
       )}
 
       {/* Also shown to advance dealers with orders or bills from a time on credit, so those get invoiced and paid off. */}
-      {(isCreditDealer || bills.length > 0 || selectable.length > 0) && (
+      {(canManageBills || isCreditDealer || bills.length > 0 || selectable.length > 0) && (
         <div className="mb-6 rounded-xl border border-gray-200 bg-white">
           <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
             <div>
@@ -694,16 +728,24 @@ export default function DealerBillsPanel({
               {canManageBills && <p className="text-xs text-gray-500">{selectable.length} shipment{selectable.length === 1 ? '' : 's'} to bill</p>}
             </div>
             {canManageBills && (
-              <button type="button" onClick={openInvoice} className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500">
-                <Plus className="h-4 w-4" /> Add Invoice
-              </button>
+              <div className="flex flex-wrap justify-end gap-2">
+                {/* Temporary bills hidden for now.
+                <button type="button" className={temporaryBillButton} onClick={() => setCreatingTemporaryBill(true)}>Create Temporary Bill</button> */}
+                <button type="button" onClick={openInvoice} className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500">
+                  <Plus className="h-4 w-4" /> Add Invoice
+                </button>
+              </div>
             )}
           </div>
+          {/* {canManageBills && (
+            <TemporaryBills dealerId={dealerId} dealerName={dealerName} creating={creatingTemporaryBill}
+              onCloseCreate={() => setCreatingTemporaryBill(false)} onFinalized={() => { void onChanged() }} />
+          )} */}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
-                  <th className="px-4 py-3">Order</th>
+                  <th className="px-4 py-3">Order / source</th>
                   <th className="px-4 py-3">Invoice</th>
                   <th className="px-4 py-3">Billed date</th>
                   <th className="px-4 py-3">Due date</th>
@@ -723,7 +765,7 @@ export default function DealerBillsPanel({
                   const pdfs = billPdfs(bill)
                   return (
                     <tr key={bill.id} className="hover:bg-gray-50">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-brand-600">{billOrders(bill)}</td>
+                      <td className="px-4 py-3 font-mono text-xs font-semibold text-brand-600">{bill.isStandalone ? "Standalone invoice" : billOrders(bill)}</td>
                       <td className="px-4 py-3">
                         <div className="font-semibold text-gray-900">{formatAmount(bill.billAmount)}</div>
                         {!!bill.creditNote && (
@@ -733,6 +775,7 @@ export default function DealerBillsPanel({
                           </div>
                         )}
                         {bill.billNumber && <div className="font-mono text-xs text-gray-700">#{bill.billNumber}</div>}
+                        <BillProductDetails items={bill.items} />
                         <div className="text-xs text-gray-500">Paid {formatAmount(bill.paidAmount)}</div>
                         {balance > 0 && <div className="text-xs font-semibold text-red-600">Balance {formatAmount(balance)}</div>}
                         {(bill.debitNote || 0) > 0 && (
@@ -842,18 +885,17 @@ export default function DealerBillsPanel({
               </div>
             )}
             {!invoiceShipment && (
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={orderWithoutDispatch !== null} onChange={(event) => {
-                  setOrderWithoutDispatch(event.target.checked ? '' : null)
-                  setInvoiceShipmentIds([])
-                  setInvoiceAmount('')
-                }} />
-                Without dispatch
-              </label>
+              <InvoiceModeSelect mode={invoiceMode} onChange={(mode) => {
+                setInvoiceMode(mode)
+                setOrderWithoutDispatch('')
+                setInvoiceShipmentIds([])
+                setInvoiceAmount('')
+              }} />
             )}
-            {orderWithoutDispatch !== null ? (
+            {invoiceMode === 'order' && (
               <InvoiceOrderPicker dealerId={dealerId} orderNumber={orderWithoutDispatch} onSelect={setOrderWithoutDispatch} />
-            ) : (
+            )}
+            {invoiceMode === 'shipments' && (
               <div>
                 <span className={labelClass}>Shipments to bill</span>
                 <div className="max-h-56 overflow-y-auto rounded-lg border border-gray-300">
@@ -870,8 +912,8 @@ export default function DealerBillsPanel({
             </label>
             <div className="grid grid-cols-2 gap-4">
               <label className="block">
-                <span className={labelClass}>Invoice no. <span className="normal-case italic text-gray-400">(optional)</span></span>
-                <input value={invoiceBillNumber} onChange={(event) => setInvoiceBillNumber(event.target.value)} maxLength={60} className={inputClass} />
+                <span className={labelClass}>Invoice no. {invoiceMode !== 'standalone' && <span className="normal-case italic text-gray-400">(optional)</span>}</span>
+                <input required={invoiceMode === 'standalone'} value={invoiceBillNumber} onChange={(event) => setInvoiceBillNumber(event.target.value)} maxLength={60} className={inputClass} />
               </label>
               <label className="block">
                 <span className={labelClass}>Invoice date</span>
@@ -910,7 +952,7 @@ export default function DealerBillsPanel({
         <Modal title="add Payment" onClose={close}>
           <form onSubmit={submitPayment} className="space-y-4">
             <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-              Invoice for order {billOrders(paymentBill)} · Due {formatAmount(Math.max(0, paymentBill.billAmount - paymentBill.paidAmount))}
+              {invoiceLabel(paymentBill)} · Due {formatAmount(Math.max(0, paymentBill.billAmount - paymentBill.paidAmount))}
             </div>
             <label className="block">
               <span className={labelClass}>Amount</span>
@@ -944,7 +986,9 @@ export default function DealerBillsPanel({
         <Modal title="Correct Payment" onClose={close}>
           <form onSubmit={submitCorrection} className="space-y-4">
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Invoice {correctionBill.billNumber ? `#${correctionBill.billNumber} ` : ''}for order {billOrders(correctionBill) || '-'} · Paid {formatAmount(correctionBill.paidAmount)} of {formatAmount(correctionBill.billAmount)}.
+              {correctionBill.isStandalone ? invoiceLabel(correctionBill) : (
+                <>Invoice {correctionBill.billNumber ? `#${correctionBill.billNumber} ` : ''}for order {billOrders(correctionBill) || '-'}</>
+              )} · Paid {formatAmount(correctionBill.paidAmount)} of {formatAmount(correctionBill.billAmount)}.
               Admin approves the correction before the ledger changes.
             </div>
             <div>
@@ -1049,7 +1093,7 @@ export default function DealerBillsPanel({
                         className="h-4 w-4 rounded border-gray-300 text-brand-600"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-gray-900">{bill.billNumber ? `#${bill.billNumber} · ` : ''}{billOrders(bill) || 'Opening bill'}</span>
+                        <span className="block truncate text-gray-900">{bill.billNumber ? `#${bill.billNumber} · ` : ''}{bill.isStandalone ? 'Standalone invoice' : billOrders(bill) || 'Opening bill'}</span>
                         <span className="block text-xs text-gray-500">
                           Due {formatDate(dueDate(bill, creditDays))}{(bill.extraCreditDays || 0) > 0 ? ` (already +${bill.extraCreditDays} days)` : ''}
                         </span>

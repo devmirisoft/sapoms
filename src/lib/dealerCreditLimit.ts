@@ -77,7 +77,7 @@ const ZERO = BigInt(0);
 export const OPENING_BALANCE_CUTOFF = new Date("2026-11-01T00:00:00+05:30");
 
 type UsedOrder = { id: bigint; legacyPhpId: string | null; orderNumber: string; orderDate: Date; status: string; finalPayableAmountPaise: bigint };
-type UsedBill = { orderId: bigint | null; orderNumber: string; billDate: Date; billAmountPaise: bigint; paidAmountPaise: bigint; debitNotePaise: bigint; creditNotePaise?: bigint };
+type UsedBill = { orderId: bigint | null; orderNumber: string; isStandalone?: boolean; billDate: Date; billAmountPaise: bigint; paidAmountPaise: bigint; debitNotePaise: bigint; creditNotePaise?: bigint };
 
 /** What a credit dealer owes since the opening balance, before clamping at zero. */
 export function creditOwedPaise(orders: UsedOrder[], bills: UsedBill[]) {
@@ -91,13 +91,17 @@ export function creditOwedPaise(orders: UsedOrder[], bills: UsedBill[]) {
 
   let owed = orders.filter(counted).reduce((sum, order) => sum + order.finalPayableAmountPaise, ZERO);
   for (const bill of bills) {
-    const opening = bill.orderNumber === "";
-    if (!opening && bill.billDate < OPENING_BALANCE_CUTOFF) continue; // inside the opening balance
+    // Orderless bills carry their own balance, including newly entered standalone invoices.
+    if (bill.isStandalone || bill.orderNumber === "") {
+      owed += bill.billAmountPaise - bill.paidAmountPaise;
+      continue;
+    }
+    if (bill.billDate < OPENING_BALANCE_CUTOFF) continue; // inside the opening balance
     // A counted order already carries the goods, so its bill contributes only the notes and
-    // payments; an opening bill, or a later bill for an earlier order, counts in full.
+    // payments. A later bill for an earlier order counts in full.
     // ponytail: a bill mixing earlier and later orders counts as covered, so the
     // earlier orders' share is missed; split by shipment if such bills show up.
-    owed += !opening && ordersOf(bill).some(counted)
+    owed += ordersOf(bill).some(counted)
       ? bill.debitNotePaise - (bill.creditNotePaise ?? ZERO) - bill.paidAmountPaise
       : bill.billAmountPaise - bill.paidAmountPaise;
   }
@@ -131,7 +135,7 @@ export async function getDealerCreditStatus(client: CreditClient, dealer: Credit
     }),
     client.ledgerBill.findMany({
       where: { dealerId: dealer.id },
-      select: { orderId: true, orderNumber: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true, billDate: true, extraCreditDays: true },
+      select: { orderId: true, orderNumber: true, isStandalone: true, billAmountPaise: true, paidAmountPaise: true, debitNotePaise: true, creditNotePaise: true, billDate: true, extraCreditDays: true },
     }),
   ]);
 
