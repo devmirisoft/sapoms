@@ -121,6 +121,14 @@ export async function findActivePostgresStaff(staffId: bigint): Promise<Authenti
   return toAuthenticatedPostgresUser(user);
 }
 
+// Same, for an NSM, addressed by its admin_profiles id.
+export async function findActivePostgresNsm(nsmId: bigint): Promise<AuthenticatedPostgresUser> {
+  const user = await prisma.user.findFirst({ where: { role: "NSM", adminProfile: { id: nsmId } }, include: authUserInclude });
+  if (!user || user.deletedAt || user.status !== "ACTIVE") throw new Error("NSM account is not active");
+
+  return toAuthenticatedPostgresUser(user);
+}
+
 export class PrismaPostgresAuthenticationProvider implements PostgresAuthenticationProvider {
   async authenticate(input: { email: string; password: string; roleType?: string }): Promise<AuthenticatedPostgresUser> {
     const expectedRole = input.roleType ? LEGACY_ROLE_MAP[input.roleType as LegacyRoleType] : undefined;

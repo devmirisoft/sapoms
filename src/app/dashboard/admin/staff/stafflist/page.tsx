@@ -7,7 +7,7 @@ import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-quer
 import axios from 'axios'
 import { Pencil, Trash2, Download, Search, Users, UserPlus, MoreVertical, ChevronDown, ChevronLeft, Network, Briefcase, User, X } from 'lucide-react'
 import { showToast } from "@/components/ui/toast";
-import { getCurrentRole, loginAsStaff } from "@/lib/currentUser";
+import { getCurrentRole, loginAsNsm, loginAsStaff } from "@/lib/currentUser";
 import { useAuthSession } from "@/hooks/useAuthSession";
 import { type FloatingMenuState, isMenuOpen, openFloatingMenu, measureFloatingMenu } from "@/components/ui/floating-menu";
 
@@ -1166,12 +1166,12 @@ export default function StaffListPage() {
                               >
                                 <Link href={getStaffViewRoute(apiId(staff))} className="block px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">View</Link>
                                 <Link href={getStaffEditRoute(apiId(staff))} className="block px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">Edit</Link>
-                                {canLoginAsStaff && !isNsmRow(staff) && normalizeStaffStatus(staff.status) === "ACTIVE" && (
+                                {canLoginAsStaff && normalizeStaffStatus(staff.status) === "ACTIVE" && (
                                   <button
-                                    onClick={(e) => { e.stopPropagation(); setOpenMenu(null); loginAsStaff(staff.staff_id).catch((error) => showToast('error', error instanceof Error ? error.message : "Unable to sign in as this staff member")) }}
+                                    onClick={(e) => { e.stopPropagation(); setOpenMenu(null); (isNsmRow(staff) ? loginAsNsm : loginAsStaff)(staff.staff_id).catch((error) => showToast('error', error instanceof Error ? error.message : "Unable to sign in as this account")) }}
                                     className="w-full text-left px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
                                   >
-                                    Login as staff
+                                    {isNsmRow(staff) ? "Login as NSM" : "Login as staff"}
                                   </button>
                                 )}
                                 <button onClick={(e) => { e.stopPropagation(); setStatusConfirm(staff); setOpenMenu(null) }} className="w-full text-left px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
