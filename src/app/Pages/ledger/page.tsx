@@ -304,7 +304,7 @@ export default function LedgerDealerListPage() {
   const { data: assignedDealersResponse, isLoading: isStaffLoading, isError: isStaffError } = useQuery<StaffDealerResponse>({
     queryKey: ['staff-assigned-dealers', staffId],
     queryFn: async () => {
-      const res = await fetch('/api/staff/dealers')
+      const res = await fetch('/api/ledger')
       if (!res.ok) throw new Error('Failed to load assigned dealers')
       return res.json()
     },

@@ -23,7 +23,7 @@ import { EditBillModal, InvoiceModeSelect, InvoiceOrderPicker, invoiceLabel, inv
 import { BillProductDetails, TemporaryBills, temporaryBillButton } from '@/components/ledger/TemporaryBills'
 import type { TemporaryBillItem } from '@/lib/temporaryBill'
 import { invoiceLink, type InvoiceMode } from '@/lib/invoiceLink'
-import { getCurrentRole } from '@/lib/currentUser'
+import { getCurrentRole, getCurrentUser } from '@/lib/currentUser'
 import { showToast } from "@/components/ui/toast";
 
 type AccountBook = {
@@ -224,7 +224,8 @@ function billOrders(bill: Pick<Bill, 'orderNumber' | 'orderLabel'>) {
   return bill.orderLabel || formatDisplayOrderNumber(bill.orderNumber)
 }
 
-const getLedgerViewerRole = getCurrentRole
+// NSM is staff one level under admin: the read-only staff ledger, over every dealer.
+const getLedgerViewerRole = () => getCurrentUser()?.authRole === 'nsm' ? 'staff' : getCurrentRole()
 
 function isStaffLedgerSession() {
   return getLedgerViewerRole() === 'staff'

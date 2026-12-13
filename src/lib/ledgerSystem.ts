@@ -3,7 +3,7 @@ import "server-only";
 import { OrderAcceptanceStatus, OrderFulfilmentStatus, OrderStatus, Prisma, WalletTransactionType } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import type { AuthActor } from "@/server/auth/session";
-import { isAdminLike, isStaffLike } from "@/server/auth/sales-scope";
+import { isAdminLike, isStaffLike, staffTeamWhere } from "@/server/auth/sales-scope";
 import { applyWalletChange, fromPaise, roundMoney, toPaise } from "@/lib/postgresWallet";
 import { mapPostgresOrderToLegacy, orderInclude as sharedOrderInclude } from "@/lib/postgresOrders";
 import { AUDIT_ACTION, AUDIT_ENTITY } from "@/lib/auditActions";
@@ -316,7 +316,7 @@ async function canAccessDealer(client: LedgerClient, actor: AuthActor, dealerId:
   if (actor.role === "DEALER") return actor.dealerId === dealerId;
   if (isStaffLike(actor) && actor.staffId) {
     const assignment = await client.dealerStaffAssignment.findFirst({
-      where: { dealerId, staffId: actor.staffId, active: true, dealer: { deletedAt: null, user: { status: "ACTIVE" } } },
+      where: { dealerId, active: true, removedAt: null, staff: staffTeamWhere(actor, actor.staffId), dealer: { deletedAt: null, user: { status: "ACTIVE" } } },
       select: { id: true },
     });
     return Boolean(assignment);
@@ -329,7 +329,7 @@ function dealerWhereForActor(actor: AuthActor): Prisma.DealerProfileWhereInput {
   if (isAdminLike(actor)) return active;
   if (actor.role === "ACCOUNTANT") return active;
   if (actor.role === "DEALER" && actor.dealerId) return { ...active, id: actor.dealerId };
-  if (isStaffLike(actor) && actor.staffId) return { ...active, staffAssignments: { some: { staffId: actor.staffId, active: true } } };
+  if (isStaffLike(actor) && actor.staffId) return { ...active, staffAssignments: { some: { active: true, removedAt: null, staff: staffTeamWhere(actor, actor.staffId) } } };
   return { id: BigInt(-1) };
 }
 

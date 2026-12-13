@@ -16,6 +16,7 @@ import DealerInfoCard from '@/components/ledger/DealerInfoCard'
 import LedgerSummary from '@/components/ledger/LedgerSummary'
 import AccountBookSummary, { AccountBookStats } from '@/components/ledger/AccountBookSummary'
 import TransactionTable from '@/components/ledger/TransactionTable'
+import DealerBillsPanel, { CreditSnapshot, LedgerBill } from '@/components/ledger/DealerBillsPanel'
 import PayMoneyModal, { PaymentData } from '@/components/ledger/PayMoneyModal'
 import { InvoiceModal } from '@/components/InvoiceModel'
 import { getCurrentSession } from '@/lib/currentUser'
@@ -65,7 +66,7 @@ interface WalletResponse {
   balance: number
   transactions: WalletTransaction[]
   updatedAt?: string | null
-  credit?: object | null
+  credit?: CreditSnapshot
 }
 
 interface LedgerSummaryData {
@@ -91,6 +92,8 @@ interface DealerLedgerResponse {
   summary: LedgerSummaryData
   summaryStats: AccountBookStats
   orders: RawOrder[]
+  bills?: LedgerBill[]
+  pendingDues?: number
   transactionCount: number
   isLive: boolean
   updatedAt?: string
@@ -369,38 +372,17 @@ export default function DealerLedgerPage() {
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false)
   const [accessDenied, setAccessDenied] = useState(false)
   const [userRole, setUserRole] = useState<Role>('admin')
-  const [staffId, setStaffId] = useState<string | undefined>()
   const [ordersPage, setOrdersPage] = useState(1)
   const [transactionsPage, setTransactionsPage] = useState(1)
 
   // ── Access control: dealers can only see their own ledger ──
   useEffect(() => {
-    const { role, dealerId: ownDealerId, staffId: sid } = resolveRole()
+    const { role, dealerId: ownDealerId } = resolveRole()
     setUserRole(role)
-    setStaffId(sid)
     if (role === 'dealer' && ownDealerId && ownDealerId !== dealerId) {
       setAccessDenied(true)
     }
   }, [dealerId])
-
-  // ── Staff access check: verify dealer is assigned to this staff ──
-  const { data: staffAssignedDealers } = useQuery<{ data: { Dealer_Id: string }[] }>({
-    queryKey: ['staff-assigned-dealers-check', staffId],
-    queryFn: async () => {
-      const res = await fetch('/api/staff/dealers')
-      if (!res.ok) throw new Error('Failed to load assigned dealers')
-      return res.json()
-    },
-    enabled: userRole === 'staff' && !!staffId && !!dealerId,
-    staleTime: 5 * 60 * 1000,
-  })
-
-  // Deny access if staff and dealer not in assigned list
-  useEffect(() => {
-    if (userRole !== 'staff' || !staffAssignedDealers?.data) return
-    const isAssigned = staffAssignedDealers.data.some(d => d.Dealer_Id === dealerId)
-    if (!isAssigned) setAccessDenied(true)
-  }, [userRole, staffAssignedDealers, dealerId])
 
   // ── Fetch dealer info and summary ──
   const {
@@ -504,8 +486,8 @@ export default function DealerLedgerPage() {
     }
   }
 
-  // ── Access denied view ──
-  if (accessDenied) {
+  // ── Access denied view (the ledger API answers 403 for dealers outside the viewer's scope) ──
+  if (accessDenied || (axios.isAxiosError(ledgerError) && ledgerError.response?.status === 403)) {
     return (
       <div className="min-h-screen bg-gray-100">
         <div className="p-6 max-w-7xl mx-auto">
@@ -558,9 +540,6 @@ export default function DealerLedgerPage() {
   const transactionPage = transactionsData?.page || transactionsPage
   const transactionPageSize = transactionsData?.pageSize || TRANSACTIONS_PAGE_SIZE
   const transactionTotalPages = transactionsData?.totalPages || 1
-
-  // Hide pay button for dealers
-  const showPayButton = userRole !== 'dealer'
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -631,9 +610,23 @@ export default function DealerLedgerPage() {
           />
         )}
 
+        {/* Dealers and staff see the accountant's invoices read-only; billing is
+            managed on /dashboard/admin/dealer/[id]/ledger, and the ledger API
+            refuses writes from anyone but the accountant anyway. */}
+        <DealerBillsPanel
+          dealerId={dealerId}
+          dealerName={dealer?.Dealer_Name}
+          bills={ledgerData?.bills || []}
+          credit={walletData?.credit ?? null}
+          canManageBills={false}
+          canExtendCredit={false}
+          onChanged={() => {}}
+        />
+
         {/* Summary Cards */}
         <LedgerSummary
           totalDebit={summary.totalDebit}
+          unpaidInvoices={ledgerData?.pendingDues ?? 0}
           totalCredit={summary.totalCredit}
           netBalance={summary.netBalance}
           isLoading={isLedgerLoading}

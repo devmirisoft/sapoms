@@ -14,7 +14,7 @@ import PayMoneyModal, { PaymentData } from '@/components/ledger/PayMoneyModal'
 import { InvoiceModal } from '@/components/InvoiceModel'
 import DealerBillsPanel, { CreditSnapshot, InvoicePrefill, LedgerBill } from '@/components/ledger/DealerBillsPanel'
 import { createIdempotencyKey } from '@/lib/idempotency'
-import { getCurrentRole } from '@/lib/currentUser'
+import { getCurrentRole, getCurrentUser } from '@/lib/currentUser'
 import { showToast } from "@/components/ui/toast";
 
 const TRANSACTIONS_PAGE_SIZE = 10
@@ -96,7 +96,8 @@ interface TransactionsResponse {
   message?: string
 }
 
-const getLedgerViewerRole = getCurrentRole
+// NSM is staff one level under admin: the read-only staff ledger, over every dealer.
+const getLedgerViewerRole = () => getCurrentUser()?.authRole === 'nsm' ? 'staff' : getCurrentRole()
 
 function isStaffLedgerSession() {
   return getLedgerViewerRole() === 'staff'

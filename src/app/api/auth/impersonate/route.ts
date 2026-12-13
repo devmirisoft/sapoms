@@ -4,7 +4,7 @@ import { compatibilityFailure, compatibilitySuccess } from "@/server/http/compat
 import { adminErrorResponse } from "@/server/admin/admin-errors";
 import { requireAdminOnly } from "@/server/admin/admin-route";
 import { ImpersonationError, startImpersonation } from "@/server/auth/impersonation";
-import { findActivePostgresDealer, findActivePostgresStaff } from "@/server/auth/providers/postgres-auth.provider";
+import { findActivePostgresDealer, findActivePostgresNsm, findActivePostgresStaff } from "@/server/auth/providers/postgres-auth.provider";
 import {
   REFRESH_COOKIE,
   createSessionForUser,
@@ -15,9 +15,13 @@ import {
   writeAuthAuditLog,
 } from "@/server/auth/session";
 
-const schema = z.union([z.object({ dealerId: z.coerce.bigint() }), z.object({ staffId: z.coerce.bigint() })]);
+const schema = z.union([
+  z.object({ dealerId: z.coerce.bigint() }),
+  z.object({ staffId: z.coerce.bigint() }),
+  z.object({ nsmId: z.coerce.bigint() }),
+]);
 
-// Signs an admin in as a dealer or staff member, skipping their password and emailed code. The admin's own
+// Signs an admin in as a dealer, staff member or NSM, skipping their password and emailed code. The admin's own
 // session is paused, not ended; logout from the dealer session resumes it (see impersonation.ts).
 // Lives under /api/auth so the admin's refresh cookie (path /api/auth) is sent here: presenting it
 // proves this browser holds the admin session being paused.
@@ -32,7 +36,9 @@ export async function POST(request: NextRequest) {
 
     const target = "dealerId" in parsed.data
       ? { entity: "DEALER", id: parsed.data.dealerId, user: await findActivePostgresDealer(parsed.data.dealerId) }
-      : { entity: "STAFF", id: parsed.data.staffId, user: await findActivePostgresStaff(parsed.data.staffId) };
+      : "staffId" in parsed.data
+        ? { entity: "STAFF", id: parsed.data.staffId, user: await findActivePostgresStaff(parsed.data.staffId) }
+        : { entity: "NSM", id: parsed.data.nsmId, user: await findActivePostgresNsm(parsed.data.nsmId) };
     const { session, accessToken, refreshToken } = await createSessionForUser(target.user, request);
 
     let started: Awaited<ReturnType<typeof startImpersonation>>;

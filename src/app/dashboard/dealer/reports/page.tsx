@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import DateInput from "@/components/ui/date-input";
@@ -67,7 +67,8 @@ function ProductRows({ rows, empty, meta }: { rows: DealerOrderReport["topProduc
   );
 }
 
-function OrderReport() {
+/** `chart` sits left of the report's header and counts, so the counts use the space beside it. */
+function OrderReport({ chart }: { chart: ReactNode }) {
   const [preset, setPreset] = useState<Preset>("fy");
   const [range, setRange] = useState(() => presetRange("fy"));
   const today = ymd(new Date());
@@ -79,40 +80,44 @@ function OrderReport() {
 
   return (
     <section className="flex flex-col gap-4" aria-labelledby="order-report-title">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+      {chart}
+      <div className="flex flex-col gap-3">
         <div>
           <h2 id="order-report-title" className="text-xl font-bold tracking-tight text-gray-900">Order Report</h2>
           <p className="mt-1 text-sm text-gray-600">Your orders by order date. Value is the net payable shown on each order; declined and cancelled orders are listed separately.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex flex-wrap gap-0.5 rounded-xl bg-gray-100 p-1" role="group" aria-label="Order date range">
+        <div className="flex flex-col gap-2">
+          <div className="flex gap-0.5 rounded-xl bg-gray-100 p-1" role="group" aria-label="Order date range">
             {PRESETS.map((option) => (
               <button
                 key={option.value}
                 type="button"
                 aria-pressed={preset === option.value}
                 onClick={() => { setPreset(option.value); setRange(presetRange(option.value)); }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${preset === option.value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600"}`}
+                className={`flex-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold ${preset === option.value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600"}`}
               >
                 {option.label}
               </button>
             ))}
           </div>
-          <label className="flex items-center gap-2 text-xs font-semibold text-gray-600">
-            From
-            <DateInput value={range.from} max={range.to || today} onChange={(event) => { setPreset("custom"); setRange((r) => ({ ...r, from: event.target.value })); }} />
-          </label>
-          <label className="flex items-center gap-2 text-xs font-semibold text-gray-600">
-            To
-            <DateInput value={range.to} min={range.from} max={today} onChange={(event) => { setPreset("custom"); setRange((r) => ({ ...r, to: event.target.value })); }} />
-          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-gray-600">
+              From
+              <DateInput className="w-full min-w-0" value={range.from} max={range.to || today} onChange={(event) => { setPreset("custom"); setRange((r) => ({ ...r, from: event.target.value })); }} />
+            </label>
+            <label className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-gray-600">
+              To
+              <DateInput className="w-full min-w-0" value={range.to} min={range.from} max={today} onChange={(event) => { setPreset("custom"); setRange((r) => ({ ...r, to: event.target.value })); }} />
+            </label>
+          </div>
         </div>
-      </div>
 
-      {reportQ.isError && <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{(reportQ.error as Error).message}</div>}
+        {reportQ.isError && <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{(reportQ.error as Error).message}</div>}
 
-      {/* Counts */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {/* Counts */}
+        {/* flex-1 + flex-1 rows: the card stretches to the chart's bottom edge */}
+        <div className={`${card} flex flex-1 flex-col divide-y divide-gray-100 py-1`}>
         {[
           { label: "Orders", value: t ? num(t.orders) : "—", sub: "placed in this range" },
           { label: "Pieces ordered", value: t ? num(t.pieces) : "—", sub: "across all products" },
@@ -121,12 +126,16 @@ function OrderReport() {
           { label: "Dispatched", value: t ? num(t.dispatched) : "—", sub: "fully sent, not yet marked delivered" },
           { label: "Completed", value: t ? num(t.completed) : "—", sub: "delivered" },
         ].map((tile) => (
-          <div key={tile.label} className={card}>
-            <div className="text-xs font-semibold text-gray-600">{tile.label}</div>
-            <div className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-gray-900">{tile.value}</div>
-            <div className="mt-1 text-xs text-gray-600">{tile.sub}</div>
+          <div key={tile.label} className="flex flex-1 items-center justify-between gap-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-gray-600">{tile.label}</div>
+              <div className="text-xs text-gray-500">{tile.sub}</div>
+            </div>
+            <div className="shrink-0 text-xl font-bold tabular-nums tracking-tight text-gray-900">{tile.value}</div>
           </div>
         ))}
+        </div>
+      </div>
       </div>
 
       {/* Products */}
@@ -229,7 +238,7 @@ export default function DealerReportsPage() {
   return (
     <div className="dealer-reports">
       <style>{`
-        .dealer-reports { padding: 28px; max-width: 1280px; display: flex; flex-direction: column; gap: 28px; font-family: 'DM Sans','Helvetica Neue',sans-serif; }
+        .dealer-reports { padding: 28px; display: flex; flex-direction: column; gap: 28px; font-family: 'DM Sans','Helvetica Neue',sans-serif; }
         .dealer-reports .panel {
           padding: 22px; border-radius: 24px; min-width: 0;
           background: rgba(255, 255, 255, 0.88);
@@ -239,11 +248,11 @@ export default function DealerReportsPage() {
         .dealer-reports .panel-title { color: #1d1d1f; font-size: 16px; line-height: 1.2; font-weight: 680; letter-spacing: -.022em; }
         .dealer-reports .chart-empty { height: 260px; display: grid; place-items: center; color: #8e8e93; font-size: 12px; }
         .dealer-reports .sale-chart { min-height: 320px; }
+        .dealer-reports .sale-panel { grid-column: auto; } /* shared CSS spans 6 of the admin's 12 columns */
         @media (max-width: 560px) { .dealer-reports { padding: 16px; } .dealer-reports .panel { padding: 18px; border-radius: 20px; } }
         ${STAFF_PANEL_CSS}
       `}</style>
-      <SaleChartPanel enabled endpoint="/api/dealer/sales-summary" />
-      <OrderReport />
+      <OrderReport chart={<SaleChartPanel enabled endpoint="/api/dealer/sales-summary" />} />
     </div>
   );
 }

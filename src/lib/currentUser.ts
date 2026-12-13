@@ -88,8 +88,8 @@ export async function logout() {
   // 503 means a transient server error while ending an impersonation; the server kept what a retry
   // needs. Two retries, then ?final=1 tells it to give up and clear everything.
   const attempts = ["/api/auth/logout", "/api/auth/logout", "/api/auth/logout?final=1"];
-  // Read before the cache is cleared: an admin leaving a staff account goes back to the staff list.
-  const wasStaff = getCurrentRole() === "staff";
+  // Read before the cache is cleared: an admin leaving a staff or NSM account goes back to the staff list.
+  const wasStaff = getCurrentRole() === "staff" || getCurrentUser()?.authRole === "nsm";
   let body: { data?: { restored?: unknown } } | null = null;
   for (const [index, url] of attempts.entries()) {
     const res = await fetch(url, { method: "POST", credentials: "include" }).catch(() => null);
@@ -112,8 +112,8 @@ export async function logout() {
   window.location.href = LOGIN_ROUTE;
 }
 
-// Browser-only. Admin signs in as a dealer or staff member; logout() brings the admin back.
-async function impersonate(target: { dealerId: string } | { staffId: string }, home: string) {
+// Browser-only. Admin signs in as a dealer, staff member or NSM; logout() brings the admin back.
+async function impersonate(target: { dealerId: string } | { staffId: string } | { nsmId: string }, home: string) {
   const res = await fetch("/api/auth/impersonate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -133,6 +133,11 @@ export function loginAsDealer(dealerId: string | number) {
 
 export function loginAsStaff(staffId: string | number) {
   return impersonate({ staffId: String(staffId) }, "/dashboard/staff");
+}
+
+// nsmId is the NSM's admin_profiles id (the staff list's staff_id on an NSM row).
+export function loginAsNsm(nsmId: string | number) {
+  return impersonate({ nsmId: String(nsmId) }, "/dashboard/admin");
 }
 
 // Browsers that ran the old build still hold profile copies; drop them.
