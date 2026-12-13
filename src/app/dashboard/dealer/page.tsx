@@ -12,16 +12,12 @@ import {
 import { CiSearch } from "react-icons/ci";
 import { useCartStore } from "@/Store/store";
 import PendingProductsPreview from "@/components/dashboard/PendingProductsPreview";
+import type { LedgerBill } from "@/components/ledger/DealerBillsPanel";
 import { logout } from "@/lib/currentUser";
 import { useAuthSession } from "@/hooks/useAuthSession";
 import { buildDealerOrderView } from "@/lib/dealerOrderView";
 import { resolveStaffRoleKey, type StaffRoleKey } from "@/lib/staffRoleLabel";
-import {
-  calculateOutstandingAging,
-  EMPTY_AGING,
-  type OutstandingAging,
-  type OutstandingOrder,
-} from "@/lib/outstandingBalance";
+import { EMPTY_AGING, type OutstandingAging } from "@/lib/outstandingBalance";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 type DealerData = {
@@ -66,9 +62,7 @@ type WalletSnapshot = {
   credit?: { creditLimit: number | null; used: number; remaining: number | null; isOverdue: boolean } | null;
 };
 type FunnelStage = { label: string; value: number; pct: number; color: string };
-// Only the orders array is used here — the aging maths is shared with the
-// ledger page so both screens report the same outstanding figure.
-type LedgerSnapshot = { success?: boolean; orders?: OutstandingOrder[] };
+type LedgerSnapshot = { success?: boolean; bills?: LedgerBill[] };
 type DraftRow = { producQuanity?: number; price?: number; packSize?: number };
 type OrderHistoryItem = {
   order_id?: string;
@@ -113,6 +107,13 @@ const NAV_ITEMS = [
 //   if (n >= 1_000)     return `₹${(n / 1_000).toFixed(1)}K`;
 //   return `₹${n}`;
 // }
+
+// Days until an invoice falls due on credit terms; negative once overdue.
+function invoiceDaysLeft(bill: LedgerBill, creditDays: number) {
+  const due = new Date(`${bill.billDate}T00:00:00`);
+  due.setDate(due.getDate() + creditDays + (bill.extraCreditDays || 0));
+  return Math.ceil((due.getTime() - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+}
 
 function fmtCurrency(n: number) {
   return `₹${Number(n || 0).toLocaleString("en-IN", {
@@ -300,8 +301,8 @@ function DealerDashboardInner() {
   const [dealer,        setDealer]        = useState<DealerData>(EMPTY_DEALER);
   const [wallet,        setWallet]        = useState<WalletSnapshot | null>(null);
   const [walletLoading, setWalletLoading] = useState(true);
-  const [aging,         setAging]         = useState<OutstandingAging>(EMPTY_AGING);
   const [agingLoading,  setAgingLoading]  = useState(true);
+  const [unpaidBills,   setUnpaidBills]   = useState<LedgerBill[]>([]);
   const [monthlyOrders, setMonthlyOrders] = useState<MonthlyData[]>([]);
   const [monthlyValues, setMonthlyValues] = useState<MonthlyData[]>([]);
   const [orderHistory,  setOrderHistory]  = useState<OrderHistoryItem[]>([]);
@@ -332,14 +333,13 @@ function DealerDashboardInner() {
           .catch(() => setWallet(null))
           .finally(() => setWalletLoading(false));
 
-        // Outstanding balance comes from the same ledger endpoint the ledger
-        // page uses, so the dashboard total always matches /Pages/ledger.
+        // What the dealer owes = unpaid balance on the accountant's invoices.
         fetch(`/api/ledger/${encodeURIComponent(dealerId)}`, { cache: "no-store" })
           .then((response) => response.ok ? response.json() : Promise.reject(new Error("ledger unavailable")))
           .then((payload: LedgerSnapshot) => {
-            setAging(calculateOutstandingAging(Array.isArray(payload?.orders) ? payload.orders : []));
+            setUnpaidBills((payload?.bills ?? []).filter((bill) => bill.billAmount > bill.paidAmount));
           })
-          .catch(() => setAging(EMPTY_AGING))
+          .catch(() => setUnpaidBills([]))
           .finally(() => setAgingLoading(false));
 
         // Assigned staff first, then the ASM and RSM they roll up to. The API
@@ -504,10 +504,25 @@ function DealerDashboardInner() {
   // Present only for credit-terms dealers (creditDays set); remaining includes temp credit.
   const credit = wallet?.credit ?? null;
   const creditLeft = Number(credit?.remaining ?? 0);
-  const outstanding  = aging.total;
-  const overdueAmount = aging.d31 + aging.d61 + aging.d90;
-  // Outstanding against the credit ceiling — how much of the limit is tied up.
-  const limitUsedPct = currentLimit > 0 ? Math.min(100, Math.round((outstanding / currentLimit) * 100)) : 0;
+  // Unpaid invoice balance, bucketed by days since billing.
+  const today = new Date().setHours(0, 0, 0, 0);
+  const aging = unpaidBills.reduce<OutstandingAging>((a, bill) => {
+    const due = bill.billAmount - bill.paidAmount;
+    const age = Math.floor((today - new Date(`${bill.billDate}T00:00:00`).getTime()) / 86_400_000);
+    if      (age <= 30) a.current += due;
+    else if (age <= 60) a.d31     += due;
+    else if (age <= 90) a.d61     += due;
+    else                a.d90     += due;
+    a.total += due;
+    a.count += 1;
+    return a;
+  }, { ...EMPTY_AGING });
+  const invoiceDue = aging.total;
+  const overdueBills = credit ? unpaidBills.filter((bill) => invoiceDaysLeft(bill, creditDays) < 0) : [];
+  const overdueInvoices = overdueBills.length;
+  const overdueDue = overdueBills.reduce((sum, bill) => sum + bill.billAmount - bill.paidAmount, 0);
+  // Unpaid invoices against the credit ceiling — how much of the limit is tied up.
+  const limitUsedPct = currentLimit > 0 ? Math.min(100, Math.round((invoiceDue / currentLimit) * 100)) : 0;
   const usagePct     = annualTarget > 0 ? Math.min(100, Math.round((currentLimit / annualTarget) * 100)) : 0;
   const funnel: FunnelStage[] = [
     { label: "Annual Target", value: annualTarget, pct: 100, color: "#af52de" },
@@ -725,8 +740,12 @@ function DealerDashboardInner() {
            orphaned in a half-width row. */
         .team-panel { grid-column: 1 / -1; }
         .team-panel .team-body { max-height: none; }
+        .invoice-panel { margin-bottom: 16px; }
+        .due-pill { flex-shrink: 0; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .due-pill.tone-amber { background: rgba(255,149,0,.13); color: #b25000; }
+        .due-pill.tone-red   { background: rgba(255,59,48,.11); color: #d70015; }
         @media (min-width: 901px) {
-          .team-panel .team-body {
+          .team-panel .team-body, .invoice-panel .team-body {
             display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px;
           }
         }
@@ -830,21 +849,24 @@ function DealerDashboardInner() {
                   {wallet?.status === "active" && <div className="icard-sub">Consumed: {fmtCurrency(wallet.totalConsumed ?? 0)}</div>}
                 </div>
               )}
-              <div className="icard" style={outstanding > 0 ? { borderColor: "rgba(255,59,48,.28)", background: "rgba(255,59,48,.04)" } : undefined}>
-                <div className="icard-lbl">Outstanding Balance</div>
-                <div className="icard-val">{agingLoading ? "—" : fmtCurrency(outstanding)}</div>
-                <div className="icard-sub">Unpaid, partial and overdue orders</div>
-                <div className={`icard-badge ${agingLoading ? "badge-blue" : overdueAmount > 0 ? "badge-red pulse-amber" : outstanding > 0 ? "badge-amber" : "badge-green"}`}>
+              <div
+                className="icard"
+                style={overdueInvoices > 0
+                  ? { borderColor: "rgba(255,59,48,.28)", background: "rgba(255,59,48,.04)" }
+                  : invoiceDue > 0 ? { borderColor: "rgba(255,149,0,.28)", background: "rgba(255,149,0,.045)" } : undefined}
+              >
+                <div className="icard-lbl">Invoices Due</div>
+                <div className="icard-val">{agingLoading ? "—" : fmtCurrency(invoiceDue)}</div>
+                <div className="icard-sub">Unpaid balance on billed invoices</div>
+                <div className={`icard-badge ${agingLoading ? "badge-blue" : overdueInvoices > 0 ? "badge-red pulse-amber" : invoiceDue > 0 ? "badge-amber" : "badge-green"}`}>
                   {agingLoading
                     ? "Loading"
-                    : aging.count === 0
-                      ? "All settled"
-                      : `${aging.count} order${aging.count !== 1 ? "s" : ""} pending`}
+                    : unpaidBills.length === 0
+                      ? "All paid"
+                      : overdueInvoices > 0
+                        ? `${overdueInvoices} overdue`
+                        : `${unpaidBills.length} invoice${unpaidBills.length !== 1 ? "s" : ""} unpaid`}
                 </div>
-                {!agingLoading && overdueAmount > 0 && (
-                  <div className="icard-sub">Over 30 days: {fmtCurrency(overdueAmount)}</div>
-                )}
-                <Link href="/Pages/ledger" className="quick-action-btn">+ View ledger</Link>
               </div>
               <div className="icard">
                 <div className="icard-lbl">Annual Target</div>
@@ -885,6 +907,51 @@ function DealerDashboardInner() {
                 <div className="icard-badge badge-green">Active</div>
               </div>
             </div>
+
+            {/* Accountant's invoices past their credit days; read-only, same rules as the ledger's Invoices table. */}
+            {overdueBills.length > 0 && (
+              <div className="panel invoice-panel">
+                <div className="panel-header">
+                  <div>
+                    <div className="panel-title">Overdue Invoices</div>
+                    <div className="panel-sub">
+                      {overdueBills.length} invoice{overdueBills.length !== 1 ? "s" : ""} · {fmtCurrency(overdueDue)} overdue
+                    </div>
+                  </div>
+                  <Link href="/Pages/ledger" className="quick-action-btn" style={{ marginTop: 0 }}>Ledger</Link>
+                </div>
+                <div className="team-body">
+                  {overdueBills.map((bill) => {
+                    const daysLeft = invoiceDaysLeft(bill, creditDays);
+                    return (
+                      <div className="team-row" key={bill.id}>
+                        <div className="team-main">
+                          <div className="team-name">{fmtCurrency(bill.billAmount - bill.paidAmount)} due</div>
+                          <div className="team-desig">
+                            {bill.billNumber ? `#${bill.billNumber} · ` : ""}{bill.isStandalone ? "Standalone invoice" : `Order ${bill.orderLabel}`}
+                            {" · "}billed {new Date(`${bill.billDate}T00:00:00`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}
+                            {bill.paidAmount > 0 && ` · paid ${fmtCurrency(bill.paidAmount)} of ${fmtCurrency(bill.billAmount)}`}
+                          </div>
+                          {(bill.pdfFiles?.length || bill.pdfUrl) && (
+                            <div className="team-contact">
+                              <a
+                                className="team-link"
+                                target="_blank"
+                                rel="noreferrer"
+                                href={`/api/ledger/${encodeURIComponent(bill.dealerId)}/bill-pdf/download?${new URLSearchParams({ billId: bill.id, index: "0", mode: "inline" })}`}
+                              >
+                                View PDF
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                        <span className="due-pill tone-red">{-daysLeft} days overdue</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="section-label">In flight</div>
 
@@ -934,7 +1001,7 @@ function DealerDashboardInner() {
                   <div className="icard-val">{creditDaysRemaining}</div>
                   <div className="icard-sub">Credit days remaining</div>
                   <div className={`icard-badge ${paymentAlert ? "badge-amber pulse-amber" : "badge-green"}`}>
-                    {agingLoading ? "Loading" : `₹${outstanding.toLocaleString("en-IN")} outstanding`}
+                    {agingLoading ? "Loading" : `${fmtCurrency(invoiceDue)} due`}
                   </div>
                   <Link href="/Pages/ledger" className="quick-action-btn">+ Open ledger</Link>
                 </div>
@@ -1027,23 +1094,23 @@ function DealerDashboardInner() {
                   <div className="panel-header">
                     <div>
                       <div className="panel-title">Outstanding</div>
-                      <div className="panel-sub">Amount owed across unpaid orders</div>
+                      <div className="panel-sub">Unpaid invoices by days since billing</div>
                     </div>
                     <Link href="/Pages/ledger" className="quick-action-btn" style={{ marginTop: 0 }}>Ledger</Link>
                   </div>
                   <div className="outstanding-block">
-                    <div className="outstanding-amount">{agingLoading ? "—" : `₹${outstanding.toLocaleString("en-IN")}`}</div>
+                    <div className="outstanding-amount">{agingLoading ? "—" : `₹${invoiceDue.toLocaleString("en-IN")}`}</div>
                     <div className="outstanding-sub">
                       {agingLoading
                         ? "Loading ledger…"
                         : aging.count === 0
-                          ? "No outstanding orders"
-                          : `across ${aging.count} order${aging.count !== 1 ? "s" : ""}`}
+                          ? "No unpaid invoices"
+                          : `across ${aging.count} invoice${aging.count !== 1 ? "s" : ""}`}
                     </div>
                     <div className="progress-bar-wrap">
                       <div className="progress-label"><span>Of ₹{currentLimit.toLocaleString("en-IN")} limit</span><span>{limitUsedPct}%</span></div>
                       <div className="progress-track">
-                        <div className="progress-fill" style={{ width: `${limitUsedPct}%`, background: overdueAmount > 0 ? "#ff3b30" : undefined }} />
+                        <div className="progress-fill" style={{ width: `${limitUsedPct}%`, background: overdueInvoices > 0 ? "#ff3b30" : undefined }} />
                       </div>
                     </div>
                     <div className="aging-grid">
