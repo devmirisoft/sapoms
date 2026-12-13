@@ -230,8 +230,8 @@ export function rsmTeamWhere(rsmId: bigint): Prisma.StaffProfileWhereInput {
 }
 
 /**
- * The staff whose dealers count as "mine" on the staff dashboard (sales target) and in
- * the assistant: RSM the whole team, ASM self + their executives, Staff only themselves.
+ * The staff whose dealers count as "mine" on the staff dashboard (sales target), the
+ * assistant and the ledger/wallet (read-only): RSM the whole team, ASM self + their executives, Staff only themselves.
  */
 export function staffTeamWhere(actor: Pick<AuthActor, "role">, staffId: bigint): Prisma.StaffProfileWhereInput {
   return actor.role === "RSM"

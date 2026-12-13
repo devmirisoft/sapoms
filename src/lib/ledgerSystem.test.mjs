@@ -43,8 +43,15 @@ test("ledger enforces admin accountant staff and dealer visibility from authenti
   assert.match(ledgerSource, /actor\.dealerId === dealerId/);
   assert.match(ledgerSource, /isStaffLike\(actor\)/);
   assert.match(ledgerSource, /dealerStaffAssignment\.findFirst/);
-  assert.match(ledgerSource, /staffId: actor\.staffId/);
+  assert.match(ledgerSource, /staff: staffTeamWhere\(actor, actor\.staffId\)/);
   assert.match(ledgerSource, /active: true/);
+});
+
+test("staff, RSM and ASM read team dealers' invoices but never delete them", async () => {
+  const invoiceSource = await fs.readFile(path.resolve("src/lib/invoiceStorage.ts"), "utf8");
+  assert.match(invoiceSource, /write \? \{ id: actor\.staffId \} : staffTeamWhere\(actor, actor\.staffId\)/);
+  assert.match(invoiceSource, /deleteInvoiceForActor[\s\S]{0,120}if \(isStaffLike\(actor\)\) throw/);
+  assert.match(invoiceSource, /saveInvoicePdf[\s\S]{0,200}assertDealerAccess\(actor, dealerId, true\)/);
 });
 
 test("ledger derives balances from order payable and wallet transaction directions", () => {

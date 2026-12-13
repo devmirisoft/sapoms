@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import moment from "moment";
 import { useInvoiceManager, Invoice } from "@/hooks/useInvoicemanager";
 import { showToast } from "@/components/ui/toast";
+import { getCurrentRole, getCurrentUser } from "@/lib/currentUser";
 
 interface InvoiceModalProps {
   isOpen:   boolean;
@@ -38,6 +39,10 @@ export function InvoiceModal({ isOpen, onClose, dealerId }: InvoiceModalProps) {
   }, [isOpen, scopedDealerId, fetchInvoicesList]);
 
   if (!isOpen) return null;
+
+  // Staff (incl. NSM/RSM/ASM) and dealers only read invoices; the API refuses their deletes.
+  const role = getCurrentRole();
+  const canDelete = (role === "admin" && getCurrentUser()?.authRole !== "nsm") || role === "accountant";
 
   const filtered = invoices.filter(inv =>
     searchQuery === "" ||
@@ -166,13 +171,13 @@ export function InvoiceModal({ isOpen, onClose, dealerId }: InvoiceModalProps) {
                             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                             Download
                           </button>
-                          <button
+                          {canDelete && <button
                             onClick={() => setDeleteConfirmId(inv.id)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-gray-200 hover:border-red-300 hover:bg-red-50 text-gray-600 hover:text-red-700 rounded-lg text-[11px] font-semibold transition-all"
                           >
                             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6m5 0V4h4v2"/></svg>
                             Delete
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>

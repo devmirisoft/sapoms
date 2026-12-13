@@ -6,7 +6,7 @@ import { Prisma } from "@prisma/client";
 import { cloudinary } from "@/lib/cloudinary";
 import { prisma } from "@/server/db/prisma";
 import type { AuthActor } from "@/server/auth/session";
-import { isAdminLike, isStaffLike } from "@/server/auth/sales-scope";
+import { isAdminLike, isStaffLike, staffTeamWhere } from "@/server/auth/sales-scope";
 import { fromPaise, toPaise } from "@/lib/postgresWallet";
 import { AUDIT_ACTION, AUDIT_ENTITY } from "@/lib/auditActions";
 import { createAuditLog } from "@/server/audit/audit-log";
@@ -93,12 +93,14 @@ export async function resolveDealerId(rawDealerId: unknown): Promise<bigint> {
   return dealer.id;
 }
 
-export async function canAccessDealer(actor: AuthActor, dealerId: bigint) {
+export async function canAccessDealer(actor: AuthActor, dealerId: bigint, write = false) {
   if (isAdminLike(actor) || actor.role === "ACCOUNTANT") return true;
   if (actor.role === "DEALER") return actor.dealerId === dealerId;
   if (isStaffLike(actor) && actor.staffId) {
+    // RSM/ASM read their team's dealers; writes stay with the directly assigned staff.
+    const staff = write ? { id: actor.staffId } : staffTeamWhere(actor, actor.staffId);
     const assignment = await prisma.dealerStaffAssignment.findFirst({
-      where: { dealerId, staffId: actor.staffId, active: true, dealer: { deletedAt: null, user: { status: "ACTIVE" } } },
+      where: { dealerId, active: true, removedAt: null, staff, dealer: { deletedAt: null, user: { status: "ACTIVE" } } },
       select: { id: true },
     });
     return Boolean(assignment);
@@ -106,8 +108,8 @@ export async function canAccessDealer(actor: AuthActor, dealerId: bigint) {
   return false;
 }
 
-async function assertDealerAccess(actor: AuthActor, dealerId: bigint) {
-  if (!(await canAccessDealer(actor, dealerId))) throw httpError("Invoice access denied.", 403);
+async function assertDealerAccess(actor: AuthActor, dealerId: bigint, write = false) {
+  if (!(await canAccessDealer(actor, dealerId, write))) throw httpError("Invoice access denied.", 403);
 }
 
 // Dealers may read their own invoices but never create or delete them.
@@ -205,7 +207,7 @@ export async function saveInvoicePdf(actor: AuthActor, pdf: Buffer, input: SaveI
   assertCanWriteInvoices(actor);
 
   const dealerId = await resolveDealerId(input.dealerId);
-  await assertDealerAccess(actor, dealerId);
+  await assertDealerAccess(actor, dealerId, true);
 
   const invoiceNumber = text(input.invoiceNumber, 60);
   if (!invoiceNumber) throw httpError("An invoice number is required.", 400);
@@ -284,10 +286,10 @@ export async function listInvoicesForActor(actor: AuthActor, rawDealerId: unknow
   } else if (isAdminLike(actor) || actor.role === "ACCOUNTANT") {
     where = { deletedAt: null };
   } else if (isStaffLike(actor) && actor.staffId) {
-    // Staff see only the dealers actually assigned to them.
+    // Staff see their own dealers; RSM/ASM also their team's.
     where = {
       deletedAt: null,
-      dealer: { staffAssignments: { some: { staffId: actor.staffId, active: true } } },
+      dealer: { staffAssignments: { some: { active: true, removedAt: null, staff: staffTeamWhere(actor, actor.staffId) } } },
     };
   } else {
     throw httpError("Invoice access denied.", 403);
@@ -320,6 +322,7 @@ export async function getInvoiceFile(actor: AuthActor, rawInvoiceId: unknown) {
 
 export async function deleteInvoiceForActor(actor: AuthActor, rawInvoiceId: unknown): Promise<void> {
   assertCanWriteInvoices(actor);
+  if (isStaffLike(actor)) throw httpError("Staff have read-only invoice access.", 403);
 
   const raw = text(rawInvoiceId, 40);
   if (!/^\d+$/.test(raw)) throw httpError("Invalid invoice id.", 400);
@@ -330,7 +333,7 @@ export async function deleteInvoiceForActor(actor: AuthActor, rawInvoiceId: unkn
   });
   if (!invoice) throw httpError("Invoice not found.", 404);
 
-  await assertDealerAccess(actor, invoice.dealerId);
+  await assertDealerAccess(actor, invoice.dealerId, true);
 
   // Soft delete: an issued invoice is a financial record, so the row is kept
   // and only the stored PDF is released.
@@ -355,7 +358,7 @@ export type SaveOrderExportInput = {
 
 export async function saveOrderExportPdf(actor: AuthActor, pdf: Buffer, input: SaveOrderExportInput): Promise<StoredOrderExport> {
   const dealerId = await resolveDealerId(input.dealerId);
-  await assertDealerAccess(actor, dealerId);
+  await assertDealerAccess(actor, dealerId, true);
 
   const requestedName = text(input.fileName, 120) || "order-export";
   const fileName = `${safeBaseName(requestedName, "order-export")}.pdf`;
