@@ -6,6 +6,7 @@ import moment from "moment";
 import * as XLSX from "xlsx";
 import { SegmentedTabs } from "@/components/SegmentedTabs";
 import { hasPriorityTag } from "@/lib/orderPriority";
+import { formatOrderRemarks, type OrderApprovalRemark } from "@/lib/orderRemarks";
 import { displayOrderNumber, formatDisplayOrderNumber } from "@/lib/orderDisplay";
 import { downloadOrderInvoice, type OrderInvoiceData } from "@/lib/invoicegenerator";
 import {
@@ -170,6 +171,9 @@ type OrderProductNote = {
 };
 
 type OrderMeta = Record<string, unknown> & {
+  order_note?: string;
+  note?: string;
+  approvalRemarks?: OrderApprovalRemark[];
   accept_order?: string;
   staffid?: string;
   assignedstaff?: string;
@@ -1032,7 +1036,7 @@ export default function ViewOrderDealerPage() {
       const normalized = applyDetailPayload({ data: json.data }, true);
       if (!cancelled) {
         setActiveOrderHeader(json.data as ActiveOrderHeader);
-        setLocalOrderNote(String(json.data.order_note ?? json.data.note ?? json.data.orderNotes?.[0]?.note ?? ""));
+        setLocalOrderNote(String(json.data.order_note || json.data.note || json.data.orderNotes?.[0]?.note || ""));
         setFallbackProductNotes(Array.isArray(json.data.orderProductNotes) ? json.data.orderProductNotes : []);
         setSummaryOverride(Array.isArray(json.data.summaryOverrides) ? json.data.summaryOverrides[0] ?? null : null);
         setOverlayTotals(null);
@@ -1499,9 +1503,13 @@ export default function ViewOrderDealerPage() {
     return rebalanceRowDiscounts(baseRowPricings, totals.discount);
   })();
 
+  const orderNote = extractOrderNote(displayOrders, localOrderNote || displayOrderMeta?.order_note || displayOrderMeta?.note || "");
+  const orderRemarks = formatOrderRemarks(orderNote, currentUser?.role === "dealer" ? undefined : displayOrderMeta?.approvalRemarks);
+
   const buildInvoiceOrder = () => ({
     ...(displayOrderMeta ?? {}),
     order_id: id,
+    order_note: orderNote,
     order_dealer: dealerIdForDispatch,
     order_date: firstOrder?.orderdata_datetime || displayOrderMeta?.order_date || new Date().toISOString(),
     order_amount: totals.gross,
@@ -1910,7 +1918,6 @@ export default function ViewOrderDealerPage() {
   ] : [];
 
   const visibleDealerFields = dealerFields.filter(f => f.value);
-  const orderNote = extractOrderNote(displayOrders, localOrderNote);
   const dealerChangeRequiresApproval = currentUser?.role === "dealer" && !!overlayState?.eligibility?.accepted && !overlayState?.isCancelled;
   const dealerCanChangeOrder = currentUser?.role === "dealer" && !overlayState?.isCancelled;
   // Once any product has shipped the dealer can no longer edit or cancel.
@@ -2046,7 +2053,7 @@ export default function ViewOrderDealerPage() {
             </div>
           )}
 
-          {orderNote && (
+          {orderRemarks && (
             <div className="bg-white border border-brand-200 rounded-2xl p-5">
               <div className="flex items-center gap-2 mb-3">
                 <div className="w-7 h-7 rounded-lg bg-brand-50 flex items-center justify-center">
@@ -2054,9 +2061,9 @@ export default function ViewOrderDealerPage() {
                     <path d="M21 15a4 4 0 0 1-4 4H7l-4 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
                   </svg>
                 </div>
-                <p className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Order Note</p>
+                <p className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Order Remarks</p>
               </div>
-              <p className="whitespace-pre-wrap text-[13px] leading-6 text-gray-700">{orderNote}</p>
+              <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-gray-700">{orderRemarks}</p>
             </div>
           )}
 

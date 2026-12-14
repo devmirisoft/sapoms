@@ -14,6 +14,8 @@ import {
 } from '@/lib/customDiscountProgress'
 import { mergeFallbackProductNotes } from '@/lib/orderProductNotes.mjs'
 import { getCurrentUser } from '@/lib/currentUser'
+import OrderRemarksDisclosure from '@/components/orders/OrderRemarksDisclosure'
+import { formatOrderRemarks, type OrderApprovalRemark } from '@/lib/orderRemarks'
 
 type OrderItem = {
   orderdata_id: string
@@ -28,6 +30,9 @@ type OrderItem = {
   orderdata_totalprice: string
   remark: string
   remarks?: string
+  order_note?: string
+  note?: string
+  approvalRemarks?: OrderApprovalRemark[]
   displayRemark?: string
   priority?: string | boolean
   isPriority?: string | boolean
@@ -393,6 +398,7 @@ export default function DispatchStatusPage() {
 
                       <td className="px-4 py-4 text-gray-500 text-xs">
                         {item.displayRemark || item.remark || "—"}
+                        <OrderRemarksDisclosure remarks={formatOrderRemarks(item.order_note || item.note, item.approvalRemarks)} />
                       </td>
 
                       <td className="px-4 py-4">

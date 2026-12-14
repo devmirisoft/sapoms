@@ -24,6 +24,8 @@ import { WAREHOUSE_OPTIONS } from "@/lib/warehouses";
 import { useAuthSession } from "@/hooks/useAuthSession";
 import type { AppRole } from "@/lib/roleAccess";
 import { showToast } from "@/components/ui/toast";
+import OrderRemarksDisclosure from "@/components/orders/OrderRemarksDisclosure";
+import { formatOrderRemarks, type OrderApprovalRemark } from "@/lib/orderRemarks";
 import { place } from "@/components/ui/floating-menu";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -40,6 +42,7 @@ type Order = {
   outstandingDate: string;
   order_note?: string;
   note?: string;
+  approvalRemarks?: OrderApprovalRemark[];
   dispatch_note?: string;
   remark?: string;
   remarks?: string;
@@ -2183,7 +2186,9 @@ export default function OrderHistoryPage() {
                                     <span className="px-1.5 py-0.5 bg-red-50 border border-red-200 text-red-700 rounded text-[8.5px] font-bold">DELETED</span>
                                   )}
                                 </div>
-                                {historyNote && (
+                                {actorRole !== "dealer" && order.approvalRemarks?.length ? (
+                                  <OrderRemarksDisclosure remarks={formatOrderRemarks(historyNote, order.approvalRemarks)} />
+                                ) : historyNote && (
                                   <p className="mt-1 max-w-[160px] truncate text-[9.35px] text-gray-500" title={historyNote}>
                                     Note: {historyNote}
                                   </p>

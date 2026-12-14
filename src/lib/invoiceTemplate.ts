@@ -2,14 +2,17 @@
  * Fills the purchase-order HTML templates in `public/data`.
  *
  * The templates are the design as authored - their <head>/CSS is untouched and
- * the body carries `{{TOKEN}}` slots plus three repeat markers:
+ * the body carries `{{TOKEN}}` slots and repeat markers:
  *
  *   <!--ROW-->…<!--/ROW-->               one line-item <tr>
  *   <!--TOTAL_ROW-->…<!--/TOTAL_ROW-->   the grid total, last sheet only
+ *   <!--REMARKS_PAGE--> one continuation sheet of order remarks
  *   <!--ITEMS_PAGE-->…<!--/ITEMS_PAGE--> one sheet of line items (purchase1)
  *
  * Everything here is pure string work so it can be exercised without a browser.
  */
+
+import { formatOrderRemarks, type OrderApprovalRemark } from "@/lib/orderRemarks";
 
 export type InvoiceSheet = "purchase1" | "purchase2";
 
@@ -66,6 +69,7 @@ export type InvoiceTemplateData = {
     amountInWords: string;
     paymentTerms: string;
     remarks: string;
+    approvalRemarks?: OrderApprovalRemark[];
 };
 
 /* An items sheet in purchase1 is 1697px tall: 24px padding, a 242px letterhead,
@@ -179,11 +183,75 @@ function renderRow(rowTemplate: string, row: InvoiceTemplateRow): string {
     });
 }
 
+// Keep densely annotated orders at a readable print size. The remarks box is
+// half the sheet width; the continuation pages can fit much longer lines.
+function takeRemarkLines(text: string, width: number, lineLimit: number) {
+    let end = 0;
+    for (let line = 0; line < lineLimit && end < text.length; line++) {
+        const limit = Math.min(end + width, text.length);
+        const newline = text.indexOf("\n", end);
+        if (newline !== -1 && newline <= limit) {
+            end = newline + 1;
+        } else if (limit === text.length) {
+            end = limit;
+        } else {
+            const space = text.lastIndexOf(" ", limit);
+            end = space > end ? space + 1 : limit;
+            // A forced break must not split a Unicode surrogate pair.
+            const next = text.charCodeAt(end);
+            if (next >= 0xdc00 && next <= 0xdfff) end++;
+        }
+    }
+    return { content: text.slice(0, end).trimEnd(), rest: text.slice(end).trimStart() };
+}
+
+function paginateInvoiceRemarks(data: InvoiceTemplateData, enabled: boolean) {
+    const text = formatOrderRemarks(data.remarks, data.approvalRemarks);
+    if (!enabled || !data.approvalRemarks?.length) return { main: text, continuation: [] };
+
+    const pages: string[] = [];
+    const sections = [
+        data.remarks === "N/A" ? "" : data.remarks.trim(),
+        ...data.approvalRemarks.map((approval) => formatOrderRemarks("", [approval])),
+    ].filter(Boolean);
+    const fit = (value: string) => pages.length
+        ? takeRemarkLines(value, 105, 46)
+        : takeRemarkLines(value, 48, 15);
+    let page = "";
+    for (const original of sections) {
+        let section = original.replace(/\r\n/g, "\n");
+        // Leave the reviewer label with its note whenever the section fits on a fresh page.
+        if (page && fit(page + "\n\n" + section).rest) {
+            pages.push(page);
+            page = "";
+        }
+        while (section) {
+            const chunk = fit(page ? page + "\n\n" + section : section);
+            if (chunk.rest) {
+                pages.push(chunk.content);
+                page = "";
+            } else {
+                page = chunk.content;
+            }
+            section = chunk.rest;
+        }
+    }
+    if (page) pages.push(page);
+
+    const [first, ...continuation] = pages;
+    return {
+        main: continuation.length ? first + "\n\nOrder remarks continue on a separate page." : first ?? text,
+        continuation,
+    };
+}
+
 export function fillInvoiceTemplate(template: string, data: InvoiceTemplateData): string {
     // Both repeats leave a token behind, so the grid total stays inside <tbody>.
     const rowBlock = block(template, "ROW");
     const totalBlock = block(rowBlock.rest, "TOTAL_ROW", "{{TOTAL_ROW}}");
     const itemsPage = block(totalBlock.rest, "ITEMS_PAGE", "{{ITEMS_PAGES}}");
+    const remarksPage = block(itemsPage.rest, "REMARKS_PAGE", "{{REMARKS_PAGES}}");
+    const remarks = paginateInvoiceRemarks(data, Boolean(remarksPage.body));
     const renderRows = (rows: InvoiceTemplateRow[]) =>
         rows.map((row) => renderRow(rowBlock.body, row)).join("\n");
 
@@ -191,7 +259,7 @@ export function fillInvoiceTemplate(template: string, data: InvoiceTemplateData)
     if (itemsPage.body) {
         // purchase1: the grid gets its own sheets, repeated until the rows run out.
         const sheets = paginateInvoiceRows(data.rows);
-        html = applyTokens(itemsPage.rest, {
+        html = applyTokens(remarksPage.rest, {
             ITEMS_PAGES: sheets.map((sheetRows, index) => applyTokens(itemsPage.body, {
                 ITEM_ROWS: renderRows(sheetRows),
                 TOTAL_ROW: index === sheets.length - 1 ? totalBlock.body : "",
@@ -202,13 +270,30 @@ export function fillInvoiceTemplate(template: string, data: InvoiceTemplateData)
         });
     } else {
         // purchase2: one sheet, every row on it.
-        html = applyTokens(itemsPage.rest, {
+        html = applyTokens(remarksPage.rest, {
             ITEM_ROWS: renderRows(data.rows),
             TOTAL_ROW: totalBlock.body,
         });
     }
 
     html = applyTokens(html, {
+        REMARKS_PAGES: remarks.continuation.map((_, index) => applyTokens(remarksPage.body, {
+            CONTINUED_REMARKS: "{{REMARKS_PAGE_" + index + "}}",
+        })).join("\n"),
+        REMARKS_PAGE_NUMBER: remarks.continuation.length
+            ? '<div class="page-number">Page {{PAGE_NO}} of {{PAGE_COUNT}}</div>'
+            : "",
+    });
+
+    // Number the pages before inserting user-provided remarks.
+    const pageCount = (html.match(/\{\{PAGE_NO\}\}/g) ?? []).length;
+    let pageNo = 0;
+    html = html
+        .replace(/\{\{PAGE_NO\}\}/g, () => String(++pageNo))
+        .replace(/\{\{PAGE_COUNT\}\}/g, String(pageCount));
+
+    return applyTokens(html, {
+        ...Object.fromEntries(remarks.continuation.map((value, index) => ["REMARKS_PAGE_" + index, escapeMultiline(value)])),
         LOGO_SRC: escapeHtml(data.logoSrc),
         TITLE_1: escapeHtml(data.titleLine1),
         TITLE_2: escapeHtml(data.titleLine2),
@@ -243,13 +328,6 @@ export function fillInvoiceTemplate(template: string, data: InvoiceTemplateData)
         NET_AMOUNT: escapeHtml(data.netAmount),
         AMOUNT_IN_WORDS: escapeMultiline(data.amountInWords),
         PAYMENT_TERMS: escapeMultiline(data.paymentTerms),
-        REMARKS: escapeMultiline(data.remarks),
+        REMARKS: escapeMultiline(remarks.main),
     });
-
-    // Page numbers come last, once the sheet count is known.
-    const pageCount = (html.match(/\{\{PAGE_NO\}\}/g) ?? []).length;
-    let pageNo = 0;
-    return html
-        .replace(/\{\{PAGE_NO\}\}/g, () => String(++pageNo))
-        .replace(/\{\{PAGE_COUNT\}\}/g, String(pageCount));
 }

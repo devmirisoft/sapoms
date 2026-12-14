@@ -23,6 +23,7 @@ globalThis.window ??= globalThis;
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 globalThis.fetch ??= async () => ({ ok: false, json: async () => ({}) });
 
+const { collectOrderApprovalRemarks } = await import('../src/lib/orderRemarks.ts');
 const { buildInvoiceTemplateData, flattenUnpaintableCss } = await import('../src/lib/invoicegenerator.tsx');
 const { fillInvoiceTemplate, ROWS_PER_ITEMS_SHEET, paginateInvoiceRows, estimateInvoiceRowHeight } = await import('../src/lib/invoiceTemplate.ts');
 
@@ -65,12 +66,12 @@ const inspect = (name, { data, sheet, html }, expectedSheet, expectedPages) => {
   // Nothing may reach the page as an unresolved slot or a repeat marker.
   const leftovers = html.match(/\{\{[A-Z0-9_]+\}\}/g);
   check(!leftovers, `${name}: unfilled tokens ${leftovers?.join(', ')}`);
-  check(!/<!--\/?(ROW|TOTAL_ROW|ITEMS_PAGE)-->/.test(html), `${name}: repeat markers left in the markup`);
+  check(!/<!--\/?(ROW|TOTAL_ROW|ITEMS_PAGE|REMARKS_PAGE)-->/.test(html), `${name}: repeat markers left in the markup`);
 
   const pages = count(html, '<div class="page">');
   check(pages === expectedPages, `${name}: expected ${expectedPages} sheet(s), got ${pages}`);
   // purchase2 is a single sheet and carries no page counter, by design.
-  if (templates[sheet].includes('class="page-number"')) {
+  if (pages > 1) {
     check(count(html, 'class="page-number"') === pages, `${name}: a sheet is missing its page number`);
     check(count(html, `of ${pages}</div>`) === pages, `${name}: page counter does not read "of ${pages}"`);
   }
@@ -147,6 +148,49 @@ const shortHtml = inspect('purchase2', short, 'purchase2', 1);
 check(shortHtml.includes('class="remarks-input"'), 'purchase2: remarks panel missing');
 check(shortHtml.includes('class="summary-box"'), 'purchase2: summary panel missing');
 check(!shortHtml.includes('Continued from Page 1'), 'purchase2: unexpected continuation note');
+
+// Existing discount requests, including reorders and covered stages, keep their review remarks.
+const date = new Date('2026-08-26T11:00:00Z');
+const request = {
+  id: 17n, status: 'APPROVED', adminNote: 'Final discount approved',
+  reviewedBy: { adminProfile: { displayName: 'Admin Reviewer' } },
+  rsmNote: 'Region approved', rsmApprovalStatus: 'APPROVED', rsmReviewedByUserId: 12n,
+  rsmReviewedByName: 'Regional Reviewer', rsmReviewedAt: date,
+  nsmNote: 'NSM checked the quote', nsmApprovalStatus: 'APPROVED', nsmReviewedByUserId: 13n,
+  nsmReviewedByName: 'National Reviewer', nsmReviewedAt: date,
+};
+const orderReview = {
+  rsmNote: 'Order reviewed for dispatch', rsmApprovalStatus: 'ACCEPTED', rsmReviewedByName: 'Regional Reviewer',
+  acceptanceNote: 'Marketing confirmed delivery', acceptanceStatus: 'ACCEPTED', acceptanceReviewedByName: 'Staff Reviewer',
+};
+const approvals = collectOrderApprovalRemarks(orderReview, [request, request]);
+const reviewed = await render(makeItems(3), { order_note: 'Call the customer before dispatch', approvalRemarks: approvals });
+check(approvals.length === 5, 'remarks: each stored stage appears once, even if the request is linked twice');
+check(reviewed.html.includes('Call the customer before dispatch'), 'remarks: the existing order note is preserved');
+for (const approval of approvals) {
+  check(count(reviewed.html, approval.note) === 1, 'remarks: PDF must include ' + approval.note);
+}
+check(reviewed.html.includes('Admin Reviewer'), 'remarks: PDF includes the reviewer where saved');
+
+const covered = collectOrderApprovalRemarks({}, [{
+  ...request, nsmReviewedByUserId: request.rsmReviewedByUserId, nsmNote: request.rsmNote,
+}]);
+check(covered.length === 2 && covered[0]?.label.includes('RSM and NSM'), 'remarks: a covering decision appears once with both stages');
+
+for (const itemCount of [3, 12]) {
+  const longApprovals = approvals.map((approval, index) => ({
+    ...approval, note: (approval.note + ' ').repeat(30) + 'ReviewEnd' + index,
+  }));
+  const overflow = await render(makeItems(itemCount), { order_note: 'Keep the original remarks visible.', approvalRemarks: longApprovals });
+  const pages = count(overflow.html, '<div class="page">');
+  check(pages > (itemCount > 8 ? 2 : 1), 'remarks: lengthy reviews continue onto a separate page');
+  check(count(overflow.html, 'class="page-number"') === pages, 'remarks: continued pages are included in the numbering');
+  check(overflow.html.includes('Keep the original remarks visible.'), 'remarks: the order note is still present with long approvals');
+  check(longApprovals.every((_, index) => count(overflow.html, 'ReviewEnd' + index) === 1),
+    'remarks: the end of each long comment is printed once');
+  check(count(overflow.html, 'TOTAL</td>') === 1, 'remarks: continuation pages must not duplicate the line-item total');
+  check(!/\{\{[A-Z0-9_]+\}\}/.test(overflow.html), 'remarks: all continuation fields are filled');
+}
 
 // The switch itself: 8 items stay on one sheet, 9 split.
 check((await render(makeItems(8))).sheet === 'purchase2', 'switch: 8 items should use purchase2');

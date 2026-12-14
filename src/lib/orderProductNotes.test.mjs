@@ -401,4 +401,15 @@ test("Invoice description puts Cat. No before the product name and keeps the not
 
   assert.equal(noNote.mainText, "50/8");
   assert.equal(noNote.noteText, "");
+
+  const withSpecs = buildInvoiceDescriptionMeta({
+    productName: "Volumetric Flask",
+    specification: " Capacity: 100 ml, Tolerance: ±0.10 ",
+    isPriority: true,
+  });
+
+  assert.equal(
+    withSpecs.mainText,
+    ["Volumetric Flask", "Capacity: 100 ml, Tolerance: ±0.10", "[PRIORITY DELIVERY]"].join(String.fromCharCode(10))
+  );
 });

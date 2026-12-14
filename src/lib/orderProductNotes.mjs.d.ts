@@ -25,6 +25,7 @@ export function buildInvoiceProductName(productName: string, productNote: string
 export function buildInvoiceDescriptionMeta(input: {
   productName?: unknown;
   catalogueNumber?: unknown;
+  specification?: unknown;
   productNote?: unknown;
   isPriority?: boolean;
 }): { mainText: string; noteText: string };

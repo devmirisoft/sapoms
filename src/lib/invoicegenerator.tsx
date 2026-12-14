@@ -26,6 +26,9 @@ import {
     type InvoiceTemplateRow,
 } from "@/lib/invoiceTemplate";
 import { getCurrentSession, getCurrentUser } from "@/lib/currentUser";
+import { loadCatalogueProducts } from "@/lib/catalogueClient";
+import { normalizeCatalogueNumber } from "@/lib/catalogue";
+import type { OrderApprovalRemark } from "@/lib/orderRemarks";
 import { normalizeScopeId, resolveOrderDealerId } from "@/lib/staffOrderScope.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -41,6 +44,7 @@ export interface OrderInvoiceData {
     reason?: string;
     order_note?: string;
     note?: string;
+    approvalRemarks?: OrderApprovalRemark[];
     remark?: string;
     remarks?: string;
     product_name?: string;
@@ -327,28 +331,7 @@ function getDealerProfile(): DealerProfile | null {
     return p?.Dealer_Id ? (p as unknown as DealerProfile) : null;
 }
 
-const OMSONS_LOGO_URL = "data:image/jpeg;base64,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";
-
-const OMSONS_LOGO_CDN = "https://res.cloudinary.com/zieluz7x/image/upload/v1788865694/omsons_green_logo_xki7cc.png";
-
-// html2canvas cannot read a cross-origin image it did not fetch itself, so the
-// logo travels into the template as a data URI, falling back to the embedded one.
-async function resolveLogoSrc(): Promise<string> {
-    if (typeof fetch !== "function" || typeof FileReader === "undefined") return OMSONS_LOGO_URL;
-    try {
-        const response = await fetch(OMSONS_LOGO_CDN, { mode: "cors" });
-        if (!response.ok) return OMSONS_LOGO_URL;
-        const blob = await response.blob();
-        return await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-        });
-    } catch {
-        return OMSONS_LOGO_URL;
-    }
-}
+const OMSONS_LOGO_URL = "/data/omsons-dms-blue-logo.png";
 
 function toWords(amount: number): string {
     const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
@@ -510,7 +493,6 @@ export async function buildInvoiceTemplateData(
     const net = amounts.netPayable;
     const invNo = invoiceNumber(displayOrder);
     let discountBreakdown = resolveOrderDiscountBreakdown(displayOrder as OrderAmountSource);
-    let invoiceRemark = "N/A";
 
     // ── Item rows ────────────────────────────────────────────────────────────
     const itemRows: InvoiceTemplateRow[] = [];
@@ -530,6 +512,21 @@ export async function buildInvoiceTemplateData(
     } catch {
         // ignore errors - default pack size = 1 will be used
     }
+
+    // Cat. No. → "Key: value, ..." from the same catalogue the order form uses.
+    const specLookup: Record<string, string> = {};
+    for (const product of await loadCatalogueProducts().catch(() => [])) {
+        for (const variant of product.variants ?? []) {
+            const structured = Object.entries(variant.specs ?? {})
+                .map(([key, value]) => [key.trim(), String(value ?? "").trim()])
+                .filter(([key, value]) => key && value)
+                .map(([key, value]) => `${key}: ${value}`);
+            const specText = (structured.length ? structured : String(variant.specsText ?? "").split(";").map((part) => part.trim()).filter(Boolean)).join(", ");
+            const key = normalizeCatalogueNumber(variant.sku);
+            if (key && specText && !specLookup[key]) specLookup[key] = specText;
+        }
+    }
+    const specFor = (catNo: unknown) => specLookup[normalizeCatalogueNumber(String(catNo ?? ""))] ?? "";
 
     if (orderItems.length > 0) {
         orderItems.forEach((item) => {
@@ -572,6 +569,7 @@ export async function buildInvoiceTemplateData(
             const descriptionMeta = buildInvoiceDescriptionMeta({
                 productName,
                 catalogueNumber: "",
+                specification: specFor(catalogueNumber),
                 productNote: String(item.productNote ?? ""),
                 isPriority,
             });
@@ -632,6 +630,7 @@ export async function buildInvoiceTemplateData(
         const fallbackDescription = buildInvoiceDescriptionMeta({
             productName: String(displayOrder.product_name || "").trim(),
             catalogueNumber: "",
+            specification: specFor((displayOrder as any).orderdata_cat_no),
             productNote: String((displayOrder as any).productNote ?? ""),
             isPriority: hasPriorityTag(
                 (displayOrder as any).priority,
@@ -658,7 +657,7 @@ export async function buildInvoiceTemplateData(
         rowMeta.push({ quantity: totalQty, pieces: fpieces, netAmount: net });
     }
 
-    invoiceRemark = resolveInvoiceRemark({
+    const invoiceRemark = resolveInvoiceRemark({
         orderNote: (displayOrder as any).order_note,
         note: (displayOrder as any).note,
         savedNote,
@@ -694,7 +693,7 @@ export async function buildInvoiceTemplateData(
     const dash = (value: unknown) => String(value ?? "").trim() || "-";
 
     const data: InvoiceTemplateData = {
-        logoSrc: await resolveLogoSrc(),
+        logoSrc: OMSONS_LOGO_URL,
         titleLine1: titleHead,
         titleLine2: titleTail,
         docNoLabel: isApproved ? "Invoice No." : "PO No.",
@@ -733,6 +732,7 @@ export async function buildInvoiceTemplateData(
         amountInWords: toWords(net),
         paymentTerms: `Net ${creditDays} days from the date of invoice.`,
         remarks: invoiceRemark,
+        approvalRemarks: fullOrder.approvalRemarks,
     };
 
     return { data, sheet: chooseInvoiceSheet(itemRows.length) };
@@ -744,7 +744,8 @@ export async function generateOrderInvoiceHtml(
     options?: InvoiceDownloadOptions,
 ): Promise<{ html: string; sheet: InvoiceSheet }> {
     const { data, sheet } = await buildInvoiceTemplateData(order, options);
-    const response = await fetch(invoiceTemplateUrl(sheet), { cache: "force-cache" });
+    // The public template URL stays the same when the invoice design changes.
+    const response = await fetch(invoiceTemplateUrl(sheet), { cache: "no-store" });
     if (!response.ok) throw new Error(`Could not load the ${sheet} invoice template`);
     return { html: fillInvoiceTemplate(await response.text(), data), sheet };
 }

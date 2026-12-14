@@ -7,7 +7,26 @@ import { normalizedMtStatus, normalizedOrderStatus, type OrderFilters, type Orde
 import { summarizeOrderSettlement } from "@/lib/orderSettlement";
 import { orderNumberSearch } from "@/lib/orderDisplay";
 import { normalizeSku } from "@/lib/orderProductNotes.mjs";
+import { collectOrderApprovalRemarks } from "@/lib/orderRemarks";
 import { normalizeDispatchStatus, type DispatchStatus, type DispatchTrackingInfo, type OrderDispatchRecord } from "@/lib/orderDispatch";
+
+const discountReviewSelect = {
+  id: true,
+  dealerId: true,
+  rsmNote: true,
+  rsmApprovalStatus: true,
+  rsmReviewedByUserId: true,
+  rsmReviewedByName: true,
+  rsmReviewedAt: true,
+  nsmNote: true,
+  nsmApprovalStatus: true,
+  nsmReviewedByUserId: true,
+  nsmReviewedByName: true,
+  nsmReviewedAt: true,
+  adminNote: true,
+  status: true,
+  reviewedBy: { select: { adminProfile: { select: { displayName: true } } } },
+} satisfies Prisma.CustomDiscountRequestSelect;
 
 export const orderInclude = {
   dealer: {
@@ -37,6 +56,11 @@ export const orderInclude = {
   // Latest dispatch only, for the note shown on the order list.
   dispatches: { orderBy: { createdAt: "desc" as const }, take: 1, select: { remark: true, createdAt: true } },
   shipments: { orderBy: { createdAt: "asc" as const } },
+  discountRequests: { orderBy: { id: "asc" as const }, select: discountReviewSelect },
+  customDiscountReorderLogs: {
+    orderBy: { id: "asc" as const },
+    select: { request: { select: discountReviewSelect } },
+  },
 } satisfies Prisma.OrderInclude;
 
 const orderDetailInclude = {
@@ -302,6 +326,10 @@ export function mapPostgresOrderToLegacy(order: PostgresOrderLike) {
   const orderId = orderIdentity(order);
   const discountAmount = rupees(order.totalDiscountAmountPaise);
   const finalPayableAmount = rupees(order.finalPayableAmountPaise);
+  const discountReviews = [
+    ...(order.discountRequests ?? []),
+    ...(order.customDiscountReorderLogs ?? []).map(({ request }) => request),
+  ].filter((request) => request.dealerId === order.dealerId);
   const row = {
     __source: "postgres",
     id: orderId,
@@ -348,6 +376,7 @@ export function mapPostgresOrderToLegacy(order: PostgresOrderLike) {
     totalDiscountPercent: percent(order.totalDiscountPercent),
     note: order.note || "",
     order_note: order.note || "",
+    approvalRemarks: collectOrderApprovalRemarks(order, discountReviews),
     shipTo: order.shipTo || "",
     Dealer_shipto: order.shipTo || "",
     refNo: order.refNo || "",
