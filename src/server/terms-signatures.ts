@@ -1,6 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import type { AuthActor } from "@/server/auth/session";
+import { AdminRouteError } from "@/server/admin/admin-route-error";
+import { createAuditLog } from "@/server/audit/audit-log";
+import { AUDIT_ACTION, AUDIT_ENTITY } from "@/lib/auditActions";
 import { isAdminLike, isStaffLike } from "@/server/auth/sales-scope";
 import { fillDealerFields, getAllSignBlocks, getDealerTerms, isTermsUpdatedSinceAccepted } from "@/server/terms-content";
 import { DATE_PLACEHOLDER, fillPlaceholders, formatAgreementDate, type SignatureView, type TermsBlock } from "@/components/terms/TermsDocument";
@@ -46,7 +49,7 @@ async function currentSignatures(dealerId: bigint, documentUpdatedAt: Date | nul
   return latest;
 }
 
-// Which of these dealers still have a dealer slot to sign on their current document.
+// Which of these dealers, all of whom accepted, still have a dealer slot to sign on their current document.
 // ponytail: matches labels as saved, so a placeholder inside a signature label always reads as unsigned.
 export async function dealersMissingSignature(dealerIds: bigint[]): Promise<Set<bigint>> {
   const [documentOf, signed] = await Promise.all([
@@ -77,11 +80,15 @@ function agreementDate(dealerSlots: string[], signatures: Record<string, Signatu
 // and the unsigned slots `actor` may sign.
 export async function agreementView(actor: AuthActor, dealerId: bigint) {
   const terms = await getDealerTerms(dealerId);
-  const [filled, signatures, profile] = await Promise.all([
+  const [filled, signed, profile] = await Promise.all([
     fillDealerFields(terms.blocks, dealerId),
     currentSignatures(dealerId, terms.updatedAt),
     prisma.dealerProfile.findUnique({ where: { id: dealerId }, select: { termsAcceptedAt: true } }),
   ]);
+  // A dealer signs by accepting, so without an acceptance their older signatures were reset and don't count.
+  const signatures = profile?.termsAcceptedAt
+    ? signed
+    : Object.fromEntries(Object.entries(signed).filter(([slot]) => slotSigner(slot) !== "DEALER"));
   const dealerSlots = signatureSlots(filled).filter((slot) => slotSigner(slot) === "DEALER");
   const signedOn = agreementDate(dealerSlots, signatures, profile?.termsAcceptedAt ?? null, terms.updatedAt);
   // The dealer is about to sign, so they see today; to anyone else today would look like a signing date.
@@ -90,6 +97,46 @@ export async function agreementView(actor: AuthActor, dealerId: bigint) {
   const open = signatureSlots(blocks).filter((slot) => !signatures[slot]);
   const allowed = await Promise.all(open.map((slot) => canSignSlot(actor, dealerId, slot)));
   return { blocks, signatures, signable: open.filter((_, i) => allowed[i]), updatedAt: terms.updatedAt };
+}
+
+// Makes dealers accept and sign their current document again. The signature rows stay as the record of
+// what was signed; clearing the acceptance is what stops them counting (see agreementView).
+// `confirmation` is the dealer's email for one dealer, or CONFIRM for several.
+export async function resetDealerSignatures(actor: AuthActor, ids: bigint[], confirmation: string) {
+  const dealerIds = [...new Set(ids)];
+  if (!dealerIds.length) throw new AdminRouteError("INVALID_REQUEST", "Select at least one dealer");
+
+  return prisma.$transaction(async (tx) => {
+    const dealers = await tx.dealerProfile.findMany({
+      where: { id: { in: dealerIds }, deletedAt: null, termsAcceptedAt: { not: null } },
+      select: { id: true, termsAcceptedAt: true, user: { select: { email: true } } },
+    });
+    if (dealers.length !== dealerIds.length) {
+      throw new AdminRouteError("CONFLICT", "Some of these dealers have no accepted agreement to reset. Refresh the page and try again.");
+    }
+    if (dealers.length === 1) {
+      if (confirmation.trim().toLowerCase() !== dealers[0].user.email.trim().toLowerCase()) {
+        throw new AdminRouteError("INVALID_REQUEST", "The email doesn't match this dealer");
+      }
+    } else if (confirmation !== "CONFIRM") {
+      throw new AdminRouteError("INVALID_REQUEST", "Type CONFIRM in capitals to reset more than one dealer");
+    }
+
+    await tx.dealerProfile.updateMany({ where: { id: { in: dealerIds } }, data: { termsAcceptedAt: null } });
+    // The acceptance dates survive only here. Split up because the audit log keeps 50 entries per list.
+    for (let i = 0; i < dealers.length; i += 50) {
+      await createAuditLog({
+        tx,
+        actor,
+        eventType: "DEALER_SIGNATURES_RESET",
+        action: AUDIT_ACTION.UPDATE,
+        entity: AUDIT_ENTITY.DEALER,
+        entityId: dealers.length === 1 ? dealers[0].id : null,
+        oldValues: { accepted: dealers.slice(i, i + 50).map((dealer) => ({ dealerId: dealer.id, termsAcceptedAt: dealer.termsAcceptedAt })) },
+      });
+    }
+    return dealers.length;
+  });
 }
 
 // signature_pad's PNG export. The cap stops a scripted client from storing megabytes per row.
