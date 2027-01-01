@@ -2187,9 +2187,9 @@ export default function OrderHistoryPage() {
                                   )}
                                 </div>
                                 {actorRole !== "dealer" && order.approvalRemarks?.length ? (
-                                  <OrderRemarksDisclosure remarks={formatOrderRemarks(historyNote, order.approvalRemarks)} />
+                                  <OrderRemarksDisclosure remarks={formatOrderRemarks(historyNote, order.approvalRemarks, order.Dealer_Name)} />
                                 ) : historyNote && (
-                                  <p className="mt-1 max-w-[160px] truncate text-[9.35px] text-gray-500" title={historyNote}>
+                                  <p className="mt-1 max-w-[160px] truncate text-[9.35px] text-gray-500" title={formatOrderRemarks(historyNote, [], order.Dealer_Name)}>
                                     Note: {historyNote}
                                   </p>
                                 )}

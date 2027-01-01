@@ -1,6 +1,5 @@
 import { displayOrderNumber } from '@/lib/orderDisplay';
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/ban-ts-comment */
-import jsPDF from "jspdf";
 import moment from "moment";
 import { hasPriorityTag } from "@/lib/orderPriority";
 import {
@@ -17,14 +16,8 @@ import {
     buildInvoiceDescriptionMeta,
     mergeProductNotesIntoInvoiceItems,
 } from "@/lib/orderProductNotes.mjs";
-import {
-    chooseInvoiceSheet,
-    fillInvoiceTemplate,
-    invoiceTemplateUrl,
-    type InvoiceSheet,
-    type InvoiceTemplateData,
-    type InvoiceTemplateRow,
-} from "@/lib/invoiceTemplate";
+import type { InvoiceTemplateData, InvoiceTemplateRow } from "@/lib/invoiceTemplate";
+import { ORDER_PDF_FONT_FILES, renderOrderPdf, type OrderPdfAssets } from "@/lib/orderPdf";
 import { getCurrentSession, getCurrentUser } from "@/lib/currentUser";
 import { loadCatalogueProducts } from "@/lib/catalogueClient";
 import { normalizeCatalogueNumber } from "@/lib/catalogue";
@@ -333,7 +326,7 @@ function getDealerProfile(): DealerProfile | null {
 
 const OMSONS_LOGO_URL = "/data/omsons-dms-blue-logo.png";
 
-function toWords(amount: number): string {
+export function toWords(amount: number): string {
     const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
     const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
     function words(n: number): string {
@@ -345,10 +338,11 @@ function toWords(amount: number): string {
         if (n < 1_00_00_000) return words(Math.floor(n / 1_00_000)) + "Lakh " + words(n % 1_00_000);
         return words(Math.floor(n / 1_00_00_000)) + "Crore " + words(n % 1_00_00_000);
     }
-    const rupees = Math.floor(amount);
-    const paise = Math.round((amount - rupees) * 100);
-    let out = (words(rupees).trim() || "Zero") + " Rupees";
-    if (paise > 0) out += " and " + words(paise).trim() + " Paise";
+    // Round once, in paise, so 99.999 reads "One Hundred" and not "Ninety Nine and Hundred Paise".
+    const total = Math.round(amount * 100);
+    const paise = total % 100;
+    let out = (words((total - paise) / 100).trim() || "Zero") + " Rupees";
+    if (paise > 0) out += " and Paise " + words(paise).trim();
     return out + " Only";
 }
 
@@ -408,7 +402,7 @@ function resolveCapacity(item: any): string {
 export async function buildInvoiceTemplateData(
     order: OrderInvoiceData,
     options?: InvoiceDownloadOptions,
-): Promise<{ data: InvoiceTemplateData; sheet: InvoiceSheet }> {
+): Promise<InvoiceTemplateData> {
     if (!canGenerateOrderInvoiceForActor(order, options)) throw new Error("Unauthorized invoice access");
     const dp = getDealerProfile();
     // Callers often pass a shallow list row (no items, no dealer address, no notes).
@@ -683,29 +677,33 @@ export async function buildInvoiceTemplateData(
 
     const orderMoment = moment(displayOrder.order_date);
     const creditDays = String(dealerSource.creditdays ?? "").trim() || "30";
-    const customerName = dealerSource.Dealer_Name || displayOrder.Dealer_Name || "-";
+    const customerName = dealerSource.Dealer_Name || displayOrder.Dealer_Name || "—";
     const clientAddress = [dealerSource.Dealer_Address, dealerSource.Dealer_City, dealerSource.Dealer_Pincode]
         .map((part) => String(part ?? "").trim())
         .filter(Boolean)
-        .join("\n") || "-";
+        .join("\n") || "—";
     const gridTotalNet = rowMeta.reduce((sum, row) => sum + row.netAmount, 0);
-    const pct = (value?: number) => `${Number(value ?? 0)}%`;
-    const dash = (value: unknown) => String(value ?? "").trim() || "-";
+    // A fixed-value discount has an amount but no percentage; printing "0%" beside it would be wrong.
+    const pct = (value: number | undefined, amount: number) => {
+        const percent = Number(Number(value ?? 0).toFixed(2));
+        return percent > 0 || !(amount > 0) ? `${percent}%` : "";
+    };
+    const dash = (value: unknown) => String(value ?? "").trim() || "—";
+    const dateText = (format: string) => orderMoment.isValid() ? orderMoment.format(format) : "—";
 
     const data: InvoiceTemplateData = {
-        logoSrc: OMSONS_LOGO_URL,
         titleLine1: titleHead,
         titleLine2: titleTail,
         docNoLabel: isApproved ? "Invoice No." : "PO No.",
         docNo: invNo,
-        orderDate: orderMoment.format("DD-MM-YYYY"),
+        orderDate: dateText("DD-MM-YYYY"),
         docDateLabel: isApproved ? "Invoice Date" : "PO Date",
-        docDate: orderMoment.format("DD-MM-YYYY"),
-        orderTime: orderMoment.format("hh:mm A"),
+        docDate: dateText("DD-MM-YYYY"),
+        orderTime: dateText("hh:mm A"),
         customerName,
-        outstandingDate: displayOrder.outstandingDate
+        outstandingDate: displayOrder.outstandingDate && moment(displayOrder.outstandingDate).isValid()
             ? moment(displayOrder.outstandingDate).format("DD-MM-YYYY")
-            : "-",
+            : "—",
         clientName: customerName,
         clientAddress,
         clientGst: dash(dealerSource.gst),
@@ -719,127 +717,64 @@ export async function buildInvoiceTemplateData(
         totalQuantity: String(rowMeta.reduce((sum, row) => sum + row.quantity, 0)),
         totalNet: fmt(gridTotalNet),
         grossTotal: fmt(discountBreakdown.grossAmount),
-        baseDiscountPct: pct(discountBreakdown.baseDiscountPercent),
+        baseDiscountPct: pct(discountBreakdown.baseDiscountPercent, discountBreakdown.baseDiscountAmount),
         baseDiscount: fmt(discountBreakdown.baseDiscountAmount),
-        slabDiscountPct: pct(discountBreakdown.slabDiscountPercent),
+        slabDiscountPct: pct(discountBreakdown.slabDiscountPercent, discountBreakdown.slabDiscountAmount),
         slabDiscount: fmt(discountBreakdown.slabDiscountAmount),
-        customDiscountPct: pct(discountBreakdown.customDiscountPercent),
+        customDiscountPct: pct(discountBreakdown.customDiscountPercent, discountBreakdown.customDiscountAmount),
         customDiscount: fmt(discountBreakdown.customDiscountAmount),
         // ponytail: no rewards ledger in this codebase yet, so the row reads zero.
         redeemRewards: fmt(0),
         totalDiscount: fmt(discountBreakdown.discountAmount),
         netAmount: fmt(discountBreakdown.netPayableAmount),
-        amountInWords: toWords(net),
+        amountInWords: toWords(discountBreakdown.netPayableAmount),
         paymentTerms: `Net ${creditDays} days from the date of invoice.`,
         remarks: invoiceRemark,
+        // Without a note the remark is just the discount reason or "N/A", which nobody wrote.
+        remarksBy: invoiceRemark !== resolveInvoiceRemark({ reason: displayOrder.reason, discountBreakdown }) && customerName !== "—"
+            ? customerName
+            : undefined,
         approvalRemarks: fullOrder.approvalRemarks,
     };
 
-    return { data, sheet: chooseInvoiceSheet(itemRows.length) };
-}
-
-// ─── Filled invoice markup ───────────────────────────────────────────────────
-export async function generateOrderInvoiceHtml(
-    order: OrderInvoiceData,
-    options?: InvoiceDownloadOptions,
-): Promise<{ html: string; sheet: InvoiceSheet }> {
-    const { data, sheet } = await buildInvoiceTemplateData(order, options);
-    // The public template URL stays the same when the invoice design changes.
-    const response = await fetch(invoiceTemplateUrl(sheet), { cache: "no-store" });
-    if (!response.ok) throw new Error(`Could not load the ${sheet} invoice template`);
-    return { html: fillInvoiceTemplate(await response.text(), data), sheet };
-}
-
-/* html2canvas re-implements CSS painting and only understands
-   `background-clip: border-box | padding-box | content-box`. The templates
-   letter their headings with a gradient — `background-clip: text` plus a
-   transparent `-webkit-text-fill-color`, a property html2canvas has never
-   heard of — so it paints the gradient across the whole box and the text on
-   top of it in the design's fallback colour: an unreadable green-on-green
-   bar. Flatten those headings to plain coloured text before rasterising, so
-   the sheet reads the way the template does. */
-export function flattenUnpaintableCss(frameDoc: Document, view: Window | null) {
-    const getStyle = view?.getComputedStyle?.bind(view);
-    if (!getStyle) return;
-    for (const el of Array.from(frameDoc.querySelectorAll<HTMLElement>("*"))) {
-        const style = getStyle(el) as CSSStyleDeclaration & { webkitBackgroundClip?: string };
-        if (style.webkitBackgroundClip !== "text" && style.backgroundClip !== "text") continue;
-        // The design states its own fallback in `color`; if it leans entirely on
-        // the gradient, borrow the gradient's first stop instead of going black.
-        const fallback = style.color === "rgba(0, 0, 0, 0)" || style.color === "transparent"
-            ? style.backgroundImage.match(/#[0-9a-f]{3,8}|rgba?\([^)]*\)/i)?.[0]
-            : style.color;
-        el.style.background = "none";
-        el.style.setProperty("-webkit-text-fill-color", fallback || "currentColor");
-        if (fallback) el.style.color = fallback;
-    }
-}
-
-/* The sheets are the design's own HTML, so they are rendered rather than
-   redrawn: each `.page` is painted to a canvas and dropped onto an A4 page.
-   That trades selectable text for exact fidelity with the template. */
-async function renderInvoiceHtmlToPdf(html: string): Promise<Blob> {
-    if (typeof document === "undefined") throw new Error("Invoice rendering needs a browser");
-    const html2canvas = (await import("html2canvas")).default;
-
-    const frame = document.createElement("iframe");
-    frame.setAttribute("aria-hidden", "true");
-    frame.style.cssText = "position:fixed;left:-10000px;top:0;width:1280px;height:1800px;border:0";
-    document.body.appendChild(frame);
-    try {
-        const frameDoc = frame.contentDocument;
-        if (!frameDoc) throw new Error("Could not open the invoice render frame");
-        frameDoc.open();
-        frameDoc.write(html);
-        frameDoc.close();
-
-        await Promise.all(Array.from(frameDoc.images).map((img) =>
-            img.complete ? Promise.resolve() : img.decode().catch(() => undefined)
-        ));
-        await (frameDoc as any).fonts?.ready;
-        flattenUnpaintableCss(frameDoc, frame.contentWindow);
-
-        const sheets = Array.from(frameDoc.querySelectorAll<HTMLElement>(".page"));
-        if (sheets.length === 0) throw new Error("The invoice template produced no pages");
-
-        /* html2canvas lays its clone out at `windowWidth`, which defaults to the
-           host page, not this frame. The sheet is centred with `margin: 0 auto`,
-           so a different width moves it and the capture comes back offset - the
-           page background running out partway across. Size the frame to the
-           sheet and hand html2canvas the frame's own dimensions. */
-        frame.style.width = `${Math.max(...sheets.map((sheet) => sheet.offsetWidth))}px`;
-        frame.style.height = `${Math.max(...sheets.map((sheet) => sheet.offsetHeight))}px`;
-
-        const doc = new jsPDF("p", "mm", "a4");
-        for (let index = 0; index < sheets.length; index += 1) {
-            const canvas = await html2canvas(sheets[index], {
-                scale: 2,
-                useCORS: true,
-                backgroundColor: "#ffffff",
-                logging: false,
-                windowWidth: frameDoc.documentElement.clientWidth,
-                windowHeight: frameDoc.documentElement.clientHeight,
-            });
-            if (index > 0) doc.addPage();
-            // A single-sheet order with many rows runs taller than A4; scale it
-            // down to fit instead of squashing it into 210x297.
-            const height = Math.min(297, (210 * canvas.height) / canvas.width);
-            const width = (height * canvas.width) / canvas.height;
-            doc.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", (210 - width) / 2, 0, width, height, undefined, "FAST");
-        }
-        return doc.output("blob");
-    } finally {
-        frame.remove();
-    }
+    return data;
 }
 
 // ─── Main PDF Generator ──────────────────────────────────────────────────────
+async function fetchBinary(url: string): Promise<string> {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not load ${url} for the PDF`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+    }
+    return binary;
+}
+
+let pdfAssets: Promise<OrderPdfAssets> | null = null;
+
+// Fonts and logo are loaded once per visit; bulk downloads reuse them.
+function loadPdfAssets(): Promise<OrderPdfAssets> {
+    pdfAssets ??= (async () => {
+        const [normal, bold, italic, bolditalic, logo] = await Promise.all([
+            ...(["normal", "bold", "italic", "bolditalic"] as const).map((style) => fetchBinary(`/fonts/${ORDER_PDF_FONT_FILES[style]}`)),
+            fetchBinary(OMSONS_LOGO_URL),
+        ]);
+        return { fonts: { normal, bold, italic, bolditalic }, logo: `data:image/png;base64,${btoa(logo)}` };
+    })().catch((error) => {
+        pdfAssets = null; // let the next click try again
+        throw error;
+    });
+    return pdfAssets;
+}
+
 export async function generateOrderInvoicePDF(
     order: OrderInvoiceData,
     options?: InvoiceDownloadOptions,
 ): Promise<Blob> {
-    const { html } = await generateOrderInvoiceHtml(order, options);
-    return renderInvoiceHtmlToPdf(html);
+    const [data, assets] = await Promise.all([buildInvoiceTemplateData(order, options), loadPdfAssets()]);
+    return renderOrderPdf(data, assets).output("blob");
 }
 
 

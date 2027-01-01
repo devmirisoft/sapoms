@@ -6,7 +6,8 @@ import moment from "moment";
 import * as XLSX from "xlsx";
 import { SegmentedTabs } from "@/components/SegmentedTabs";
 import { hasPriorityTag } from "@/lib/orderPriority";
-import { formatOrderRemarks, type OrderApprovalRemark } from "@/lib/orderRemarks";
+import type { OrderApprovalRemark } from "@/lib/orderRemarks";
+import OrderRemarksCard from "@/components/orders/OrderRemarksCard";
 import { displayOrderNumber, formatDisplayOrderNumber } from "@/lib/orderDisplay";
 import { downloadOrderInvoice, type OrderInvoiceData } from "@/lib/invoicegenerator";
 import {
@@ -1504,7 +1505,6 @@ export default function ViewOrderDealerPage() {
   })();
 
   const orderNote = extractOrderNote(displayOrders, localOrderNote || displayOrderMeta?.order_note || displayOrderMeta?.note || "");
-  const orderRemarks = formatOrderRemarks(orderNote, currentUser?.role === "dealer" ? undefined : displayOrderMeta?.approvalRemarks);
 
   const buildInvoiceOrder = () => ({
     ...(displayOrderMeta ?? {}),
@@ -2053,19 +2053,11 @@ export default function ViewOrderDealerPage() {
             </div>
           )}
 
-          {orderRemarks && (
-            <div className="bg-white border border-brand-200 rounded-2xl p-5">
-              <div className="flex items-center gap-2 mb-3">
-                <div className="w-7 h-7 rounded-lg bg-brand-50 flex items-center justify-center">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round">
-                    <path d="M21 15a4 4 0 0 1-4 4H7l-4 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
-                  </svg>
-                </div>
-                <p className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Order Remarks</p>
-              </div>
-              <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-gray-700">{orderRemarks}</p>
-            </div>
-          )}
+          <OrderRemarksCard
+            note={orderNote}
+            dealerName={displayOrderMeta?.Dealer_Name}
+            approvals={currentUser?.role === "dealer" ? undefined : displayOrderMeta?.approvalRemarks}
+          />
 
           {/* Dispatch Details — staff/admin edit, dealer read-only */}
           {!loading && (
