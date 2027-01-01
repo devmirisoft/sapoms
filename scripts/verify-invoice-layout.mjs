@@ -210,6 +210,14 @@ const covered = collectOrderApprovalRemarks({}, [{
 }]);
 check(covered.length === 2 && covered[0]?.role === 'RSM and NSM', 'remarks: a covering decision appears once with both stages');
 
+// One ordinary remark from every stage stays together on page one, in either layout.
+for (const itemCount of [1, 12]) {
+  const everyone = await render(`${itemCount} items remark from every stage`, makeItems(itemCount), { order_note: 'Call the customer before dispatch', approvalRemarks: approvals });
+  check(everyone.times('remarks continue') === 0, `remarks: ${itemCount} items push ordinary remarks off page one`);
+  for (const { note } of approvals) {
+    check(everyone.texts.some((item) => item.page === 1 && item.text === note), `remarks: "${note}" is not on page one (${itemCount} items)`);
+  }
+}
 for (const [itemCount, repeat] of [[3, 30], [12, 30], [22, 200]]) {
   const longApprovals = approvals.map((approval, index) => ({
     ...approval, note: `${`${approval.note} `.repeat(repeat)}ReviewEnd${index}`,

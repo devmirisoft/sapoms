@@ -554,12 +554,28 @@ function overviewPage(sheet: Sheet, data: InvoiceTemplateData, logo: string): st
     const infoBottom = orderInformation(sheet, data, 47.89);
     const detailsTop = infoBottom + 5.73;
 
-    const remarks = sheet.wrap(remarksText(data), 88);
+    const body = remarksText(data);
+    const remarkLayout = (size: number, gap: number) => {
+        const lines = sheet.wrap(body, 88, size);
+        const pitch = LINE * (size / BODY);
+        const offsets: number[] = [];
+        let end = 0;
+        for (const line of lines) {
+            offsets.push(end);
+            end += line.trim() ? pitch : gap;
+        }
+        // The remarks cell is five of the summary's seven rows.
+        return { lines, size, offsets, wanted: ((11 + offsets[offsets.length - 1]) * 7) / 5 };
+    };
     // Everything under the summary, from its bottom edge to the last signature line.
     const below = amountInWords(sheet, data, 2.65, true, false) + 13.62 + 25.96 + 7.79 + SIGNATURE_HEIGHT;
     const room = (minLines: number, pitch?: number) => SIGNATURE_BOTTOM - 3 - below - (customerDetails(sheet, data, detailsTop, minLines, false, pitch) + 13.61);
-    const wanted = 15.68 + 9.6 + remarks.length * LINE + 1;
-    // Long remarks first take the blank address lines, then continue after the items.
+    // All remarks belong on this page: close the gaps between them, then set them slightly smaller.
+    // Only what is still too long continues after the items, at full size.
+    const layouts = [[BODY, LINE], [BODY, 1], [7.5, 1], [7, 1], [6.5, 1], [6, 1]].map(([size, gap]) => remarkLayout(size, gap));
+    const fitting = layouts.find((layout) => layout.wanted <= Math.max(54.89, room(0)));
+    const { lines: remarks, size: remarkSize, offsets, wanted } = fitting ?? layouts[0];
+    // Long remarks first take the blank address lines.
     const minLines = room(8) >= Math.max(54.89, wanted) ? 8 : 0;
     // ponytail: a very long address closes up its lines; past 16 lines (~600 characters) page one would still overflow.
     const pitch = room(minLines) >= 40 ? DETAIL_LINE : LINE + 0.1;
@@ -583,10 +599,11 @@ function overviewPage(sheet: Sheet, data: InvoiceTemplateData, logo: string): st
 
     const remarksTop = top + rowHeight * 2;
     sheet.text("Order Remarks", 13.23, remarksTop + 4.92, { size: HEADING, style: "bold", color: BLUE });
-    const capacity = Math.floor((top + height - remarksTop - 9.6 - 0.9) / LINE) + 1;
-    const fits = remarks.length <= capacity;
+    const space = top + height - remarksTop - 11;
+    const fits = offsets[offsets.length - 1] <= space + 0.01;
+    const capacity = Math.floor(space / LINE) + 1;
     const shown = fits ? remarks : remarks.slice(0, capacity - 1);
-    shown.forEach((line, index) => sheet.text(line, 13.33, remarksTop + 9.6 + index * LINE));
+    shown.forEach((line, index) => sheet.text(line, 13.33, remarksTop + 9.6 + (fits ? offsets[index] : index * LINE), { size: fits ? remarkSize : BODY }));
     if (!fits) sheet.text("Order remarks continue after the line items.", 13.33, remarksTop + 9.6 + (capacity - 1) * LINE, { style: "italic" });
 
     const amountBottom = amountInWords(sheet, data, top + height + 2.65, true);
@@ -605,7 +622,7 @@ function overviewPage(sheet: Sheet, data: InvoiceTemplateData, logo: string): st
     sheet.doc.setLineCap("butt");
 
     signatures(sheet, termsTop + 25.96 + 7.79);
-    return fits ? [] : remarks.slice(capacity - 1);
+    return fits ? [] : remarks.slice(capacity - 1); // wrapped at 8pt whenever they do not fit
 }
 
 function continuationHeader(sheet: Sheet, data: InvoiceTemplateData, logo: string, title: string) {
