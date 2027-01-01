@@ -324,6 +324,10 @@ model AccountantProfile {
   displayName String  @map("display_name")
   designation String?
   imageUrl    String? @map("image_url")
+  // Order scope: orders whose assigned Staff is tagged, or whose dealer sits in
+  // a ticked region. Both empty = every accepted order.
+  taggedStaffIds BigInt[]      @default([]) @map("tagged_staff_ids")
+  regions        SalesRegion[] @default([])
 
   user User @relation(fields: [userId], references: [id])
 

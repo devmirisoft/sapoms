@@ -16,5 +16,7 @@ export function mapAdminAccountant(record: AdminAccountantRecord) {
     role: "accountant",
     status: record.user.status,
     createdAt: record.user.createdAt.toISOString(),
+    staffIds: record.taggedStaffIds.map(String),
+    regions: record.regions,
   };
 }

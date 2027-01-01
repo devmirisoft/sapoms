@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 import { showToast } from "@/components/ui/toast";
 import { PHONE_ERROR, isValidPhone, phoneInput } from "@/lib/fieldRules";
+import { formatWarehouseLabel } from "@/lib/warehouses";
+import { SALES_REGION_OPTIONS } from "@/lib/salesRegions";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type Accountant = {
@@ -16,6 +18,8 @@ type Accountant = {
   phone: string;
   role: string;
   createdAt: string;
+  staffIds?: string[];
+  regions?: string[];
 };
 
 type FormState = {
@@ -23,9 +27,15 @@ type FormState = {
   email: string;
   password: string;
   phone: string;
+  staffIds: string[];
+  regions: string[];
 };
 
-const EMPTY: FormState = { name: "", email: "", password: "", phone: "" };
+type TextKey = "name" | "email" | "password" | "phone";
+
+type StaffOption = { id: string; name: string; staffRoleType: string; warehouse: string; status: string };
+
+const EMPTY: FormState = { name: "", email: "", password: "", phone: "", staffIds: [], regions: [] };
 
 // ─── API helpers (plain fetch — no accountant token needed for admin) ─────────
 async function apiFetch(path: string, init?: RequestInit) {
@@ -92,15 +102,29 @@ function AccountantModal({
 }) {
   const [form,   setForm]   = useState<FormState>({ ...EMPTY, ...initial });
   const [showPw, setShowPw] = useState(false);
-  const [errors, setErrors] = useState<Partial<FormState>>({});
+  const [errors, setErrors] = useState<Partial<Record<TextKey, string>>>({});
+  const [staff,  setStaff]  = useState<StaffOption[] | null>(null);
 
-  const set = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Plain Staff (type "2") are the ones stamped on orders.
+  // ponytail: one page of 100 (the API cap); paginate if staff outgrow it.
+  useEffect(() => {
+    apiFetch("/admin/staff?page=1&limit=100")
+      .then(json => setStaff((json.data ?? []).filter((s: StaffOption) => s.staffRoleType === "2")))
+      .catch(() => setStaff([]));
+  }, []);
+  // An inactive one stays listed while tagged, so it can still be unticked.
+  const staffChoices = (staff ?? []).filter(s => s.status === "ACTIVE" || form.staffIds.includes(s.id));
+
+  const set = (key: TextKey) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setForm(f => ({ ...f, [key]: key === "phone" ? phoneInput(e.target.value) : e.target.value }));
     setErrors(er => ({ ...er, [key]: "" }));
   };
 
+  const toggle = (key: "staffIds" | "regions", value: string) =>
+    setForm(f => ({ ...f, [key]: f[key].includes(value) ? f[key].filter(v => v !== value) : [...f[key], value] }));
+
   const validate = (): boolean => {
-    const e: Partial<FormState> = {};
+    const e: Partial<Record<TextKey, string>> = {};
     if (!form.name.trim())  e.name  = "Name is required";
     if (!form.email.trim()) e.email = "Email is required";
     else if (!/\S+@\S+\.\S+/.test(form.email)) e.email = "Invalid email";
@@ -126,7 +150,7 @@ function AccountantModal({
       style={{ background: "rgba(15,23,42,0.45)", backdropFilter: "blur(6px)" }}
       onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}
     >
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-gray-100">
           <div className="flex items-center gap-3">
@@ -176,6 +200,40 @@ function AccountantModal({
 
           <Field id="phone" label="Phone" type="tel" value={form.phone} onChange={set("phone")}
             error={errors.phone} placeholder="+91 98765 43210" disabled={busy} />
+
+          <div>
+            <span className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Regions</span>
+            <div className="grid grid-cols-3 gap-x-4 gap-y-1.5">
+              {SALES_REGION_OPTIONS.map(r => (
+                <label key={r.value} className="flex items-center gap-2 text-[13px] text-gray-700 cursor-pointer">
+                  <input type="checkbox" checked={form.regions.includes(r.value)}
+                    onChange={() => toggle("regions", r.value)} disabled={busy} className="accent-brand-600" />
+                  {r.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Staff Members</span>
+            <div className="max-h-40 overflow-y-auto border border-gray-200 rounded-xl divide-y divide-gray-50">
+              {staff === null ? (
+                <p className="px-3.5 py-2.5 text-[12px] text-gray-400">Loading staff…</p>
+              ) : staffChoices.length === 0 ? (
+                <p className="px-3.5 py-2.5 text-[12px] text-gray-400">No staff members</p>
+              ) : staffChoices.map(s => (
+                <label key={s.id} className="flex items-center gap-2 px-3.5 py-2 text-[13px] text-gray-700 hover:bg-gray-50 cursor-pointer">
+                  <input type="checkbox" checked={form.staffIds.includes(s.id)}
+                    onChange={() => toggle("staffIds", s.id)} disabled={busy} className="accent-brand-600" />
+                  <span className="flex-1">{s.name}</span>
+                  <span className="text-[11px] text-gray-400">{formatWarehouseLabel(s.warehouse)}</span>
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] text-gray-400 mt-1">
+              Gets orders from the ticked regions and staff. Leave both empty to see all accepted orders.
+            </p>
+          </div>
 
           <div className="flex gap-2 pt-2">
             <button type="button" onClick={onClose} disabled={busy}
@@ -275,6 +333,7 @@ export default function ManageAccountantsPage() {
     try {
       const payload: Partial<FormState> = {
         name: form.name, email: form.email, phone: form.phone,
+        staffIds: form.staffIds, regions: form.regions,
       };
       if (form.password) payload.password = form.password;
       await api.update(editing._id, payload);
@@ -455,7 +514,8 @@ export default function ManageAccountantsPage() {
       {modal === "edit" && editing && (
         <AccountantModal
           mode="edit"
-          initial={{ name: editing.name, email: editing.email, phone: editing.phone, password: "" }}
+          initial={{ name: editing.name, email: editing.email, phone: editing.phone, password: "",
+            staffIds: editing.staffIds ?? [], regions: editing.regions ?? [] }}
           onSubmit={handleUpdate}
           onClose={() => { setModal(null); setEditing(null); }}
           busy={busy}

@@ -57,6 +57,8 @@ export class PostgresAdminAccountantRepository {
             create: {
               displayName: input.name.trim(),
               designation: input.designation?.trim() || input.phone?.trim() || null,
+              taggedStaffIds: (input.staffIds ?? []).map(BigInt),
+              regions: input.regions ?? [],
             },
           },
         },
@@ -91,6 +93,8 @@ export class PostgresAdminAccountantRepository {
     if (input.designation !== undefined || input.phone !== undefined) {
       profileData.designation = input.designation?.trim() || input.phone?.trim() || null;
     }
+    if (input.staffIds) profileData.taggedStaffIds = input.staffIds.map(BigInt);
+    if (input.regions) profileData.regions = input.regions;
 
     try {
       await prisma.$transaction([
