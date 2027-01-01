@@ -10,7 +10,8 @@ type Correction = {
   status: "PENDING" | "APPROVED" | "REJECTED";
   dealerId: string;
   dealerName: string;
-  bill: { billNumber: string; orderLabel: string; billDate: string; billAmount: number; paidAmount: number };
+  walletBalance: number;
+  bill: { billNumber: string; orderLabel: string; billDate: string; billAmount: number; paidAmount: number } | null; // null: a wallet payment
   old: PaymentFields;
   next: PaymentFields;
   reason: string;
@@ -73,7 +74,8 @@ export default function PaymentCorrectionsPage() {
       });
       const json = await response.json().catch(() => null);
       if (!response.ok || !json?.success) throw new Error(json?.message ?? "Request failed");
-      showToast("success", action === "approve" ? `Applied. Invoice paid amount is now ${rupees(json.billPaid)}.` : "Correction rejected.");
+      const applied = row.bill ? `Invoice paid amount is now ${rupees(json.billPaid)}` : `Wallet balance is now ${rupees(json.walletBalance)}`;
+      showToast("success", action === "approve" ? `Applied. ${applied}.` : "Correction rejected.");
       await load();
     } catch (error) {
       showToast("error", error instanceof Error ? error.message : "Request failed");
@@ -87,7 +89,7 @@ export default function PaymentCorrectionsPage() {
       <div className="mx-auto w-full max-w-4xl">
         <h1 className="text-lg font-semibold text-gray-900">Payment Corrections</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Fixes the accountant asked for on payments already entered against invoices. Approving rewrites the payment and the invoice&apos;s paid amount.
+          Fixes the accountant asked for on payments already entered. Approving updates the invoice&apos;s paid amount, or the advance dealer&apos;s wallet.
         </p>
 
         <div className="mt-5 inline-flex rounded-lg border border-gray-200 bg-white p-1 text-sm">
@@ -118,7 +120,9 @@ export default function PaymentCorrectionsPage() {
                     {row.dealerName}
                   </Link>
                   <div className="text-xs text-gray-500">
-                    Invoice {row.bill.billNumber ? `#${row.bill.billNumber}` : row.bill.orderLabel || "-"} · {day(row.bill.billDate)} · {rupees(row.bill.billAmount)} · paid {rupees(row.bill.paidAmount)}
+                    {row.bill
+                      ? <>Invoice {row.bill.billNumber ? `#${row.bill.billNumber}` : row.bill.orderLabel || "-"} · {day(row.bill.billDate)} · {rupees(row.bill.billAmount)} · paid {rupees(row.bill.paidAmount)}</>
+                      : <>Wallet payment · balance {rupees(row.walletBalance)}{row.status === "PENDING" && `, ${rupees(row.walletBalance + row.next.amount - row.old.amount)} after approval`}</>}
                   </div>
                 </div>
                 {row.status !== "PENDING" && (

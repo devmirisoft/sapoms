@@ -1123,8 +1123,8 @@ model PaymentCorrectionRequest {
   id BigInt @id @default(autoincrement())
 
   dealerId            BigInt @map("dealer_id")
-  billId              BigInt @map("bill_id")
-  walletTransactionId BigInt @map("wallet_transaction_id")
+  billId              BigInt? @map("bill_id") // null: an advance dealer's wallet payment
+  walletTransactionId BigInt  @map("wallet_transaction_id")
 
   status PaymentCorrectionStatus @default(PENDING)
 
@@ -1150,7 +1150,7 @@ model PaymentCorrectionRequest {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   dealer            DealerProfile     @relation(fields: [dealerId], references: [id], onDelete: Cascade)
-  bill              LedgerBill        @relation(fields: [billId], references: [id], onDelete: Cascade)
+  bill              LedgerBill?       @relation(fields: [billId], references: [id], onDelete: Cascade)
   walletTransaction WalletTransaction @relation(fields: [walletTransactionId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])

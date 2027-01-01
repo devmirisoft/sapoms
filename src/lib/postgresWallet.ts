@@ -43,7 +43,12 @@ function isCreditType(type: WalletTransactionType) {
 }
 
 export function normalizeWalletTransaction(row: any) {
+  const type = row?.type;
+  const meta = row?.metadata;
+  // A corrected payment shows the date it was corrected to.
+  const date = meta?.corrections?.length && meta?.paymentDate ? `${meta.paymentDate}T00:00:00.000Z` : row?.createdAt ?? null;
   return {
+    direction: isCreditType(type) || (type === WalletTransactionType.ADJUSTMENT && meta?.direction !== "debit") ? "credit" : "debit",
     id: row?.id?.toString?.() ?? "",
     dealerId: row?.dealerId?.toString?.() ?? "",
     type: String(row?.type ?? "").toLowerCase(),
@@ -54,12 +59,12 @@ export function normalizeWalletTransaction(row: any) {
     relatedOrderNumber: text(row?.metadata?.orderNumber ?? ""),
     reference: text(row?.reference ?? "", 200),
     note: text(row?.note ?? "", 1000),
-    transactionDate: row?.createdAt ?? null,
+    transactionDate: date,
     actorId: text(row?.metadata?.actorUserId ?? "", 120),
     actorRole: text(row?.metadata?.actorRole ?? "", 40).toLowerCase(),
     actorName: text(row?.metadata?.actorName ?? "", 160),
     idempotencyKey: text(row?.idempotencyKey ?? "", 240),
-    createdAt: row?.createdAt ?? null,
+    createdAt: date,
   };
 }
 
@@ -123,7 +128,8 @@ export async function applyWalletChange(
 
   const direction = isCreditType(type) ? BigInt(1) : BigInt(-1);
   const nextBalance = options.recordOnly ? wallet.balancePaise : wallet.balancePaise + (amountPaise * direction);
-  if (nextBalance < BigInt(0)) throw new WalletError("Insufficient wallet balance", 409, "insufficient_balance");
+  // Money coming in is always accepted: a payment correction can leave the wallet below zero.
+  if (nextBalance < BigInt(0) && !isCreditType(type)) throw new WalletError("Insufficient wallet balance", 409, "insufficient_balance");
 
   if (!options.recordOnly) {
     const creditedIncrement = isCreditType(type) ? amountPaise : BigInt(0);
@@ -209,6 +215,8 @@ export async function applyWalletAdjustment(
     metadata?: Record<string, unknown>;
     actor?: WalletActor;
     allowCreate?: boolean;
+    /** Fixes a wrongly entered payment: may go below zero, and counts against "credited", not "consumed". */
+    correction?: boolean;
   } = {},
 ) {
   const amountPaise = toPaise(amountInput);
@@ -226,10 +234,10 @@ export async function applyWalletAdjustment(
     wallet = await client.dealerWallet.create({ data: { dealerId, status: WalletStatus.ACTIVE } });
   }
   const nextBalance = wallet.balancePaise + deltaPaise;
-  if (nextBalance < BigInt(0)) throw new WalletError("Insufficient wallet balance", 409, "insufficient_balance");
+  if (nextBalance < BigInt(0) && deltaPaise < BigInt(0) && !options.correction) throw new WalletError("Insufficient wallet balance", 409, "insufficient_balance");
 
-  const creditedIncrement = deltaPaise > BigInt(0) ? amountPaise : BigInt(0);
-  const consumedIncrement = deltaPaise < BigInt(0) ? amountPaise : BigInt(0);
+  const creditedIncrement = options.correction ? deltaPaise : deltaPaise > BigInt(0) ? amountPaise : BigInt(0);
+  const consumedIncrement = !options.correction && deltaPaise < BigInt(0) ? amountPaise : BigInt(0);
   const updatedCount = await client.$executeRaw`
     UPDATE dealer_wallets
     SET balance_paise = ${nextBalance},

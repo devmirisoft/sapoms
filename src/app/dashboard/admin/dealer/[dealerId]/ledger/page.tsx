@@ -13,6 +13,7 @@ import TransactionTable from '@/components/ledger/TransactionTable'
 import PayMoneyModal, { PaymentData } from '@/components/ledger/PayMoneyModal'
 import { InvoiceModal } from '@/components/InvoiceModel'
 import DealerBillsPanel, { CreditSnapshot, InvoicePrefill, LedgerBill } from '@/components/ledger/DealerBillsPanel'
+import WalletCorrectionModal from '@/components/ledger/WalletCorrectionModal'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { getCurrentRole, getCurrentUser } from '@/lib/currentUser'
 import { showToast } from "@/components/ui/toast";
@@ -33,6 +34,7 @@ interface Dealer {
 interface WalletTransaction {
   id: string
   type: 'credit' | 'debit'
+  direction: 'credit' | 'debit'
   amount: number
   balanceBefore: number
   balanceAfter: number
@@ -132,6 +134,7 @@ export default function DealerLedgerPage() {
   const [payLoading, setPayLoading] = useState(false)
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false)
   const [walletAdjustOpen, setWalletAdjustOpen] = useState(false)
+  const [correctionOpen, setCorrectionOpen] = useState(false)
   const [walletAdjustType, setWalletAdjustType] = useState<'activate' | 'topup' | 'disable'>('topup')
   const [walletAdjustAmount, setWalletAdjustAmount] = useState('')
   const [walletAdjustReference, setWalletAdjustReference] = useState('')
@@ -458,10 +461,13 @@ export default function DealerLedgerPage() {
           walletLoading={isWalletLoading}
           onPayMoneyClick={() => setPayModalOpen(true)}
           canRecordPayment={canManageLedgerEntries}
-          canAdjustWallet
+          canAdjustWallet={viewerRole === 'admin'}
+          onCorrectPaymentClick={canManageLedgerEntries ? () => setCorrectionOpen(true) : undefined}
           onAdjustWalletClick={() => setWalletAdjustOpen(true)}
           showWallet={!walletData?.credit}
         />
+
+        {correctionOpen && <WalletCorrectionModal dealerId={dealerId} onClose={() => setCorrectionOpen(false)} />}
 
         <DealerBillsPanel
           dealerId={dealerId}
