@@ -22,7 +22,7 @@ export async function PUT(request: NextRequest) {
     const body = await request.json().catch(() => null);
     const blocks = parseTermsBlocks(body?.blocks);
     if (!blocks) {
-      return NextResponse.json({ status: false, success: false, message: "Invalid terms content" }, { status: 400 });
+      return NextResponse.json({ status: false, success: false, message: "Terms content is empty or invalid" }, { status: 400 });
     }
 
     await saveTermsBlocks(blocks);

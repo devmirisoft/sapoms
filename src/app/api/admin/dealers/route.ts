@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
     const input = parseCreateAdminDealerInput(body);
     // Optional per-dealer T&C; validated before the dealer exists so a bad payload creates nothing.
     const termsBlocks = body?.termsBlocks === undefined ? null : parseTermsBlocks(body.termsBlocks);
-    if (body?.termsBlocks !== undefined && !termsBlocks) throw new AdminRouteError("INVALID_REQUEST", "Invalid terms content");
+    if (body?.termsBlocks !== undefined && !termsBlocks) throw new AdminRouteError("INVALID_REQUEST", "Terms content is empty or invalid");
     const data = await createAdminDealer(input, actor);
     if (termsBlocks) await saveTermsBlocks(termsBlocks, BigInt(data.Dealer_Id));
     return NextResponse.json(adminMutationResponse("Dealer created successfully", data), { status: 201, headers: { "Cache-Control": "no-store" } });
