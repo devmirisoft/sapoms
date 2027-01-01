@@ -3,7 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import { adminDetailResponse } from "@/server/admin/admin-response";
 import { AdminRouteError, adminErrorResponse } from "@/server/admin/admin-errors";
 import { auditAdminAction, requestIdFrom, requireAdmin, requireAdminOnly } from "@/server/admin/admin-route";
-import { dealersMissingSignature } from "@/server/terms-signatures";
+import { dealersMissingSignature, resetDealerSignatures } from "@/server/terms-signatures";
 
 export const runtime = "nodejs";
 
@@ -52,6 +52,24 @@ export async function GET(_request: NextRequest) {
   } catch (error) {
     console.error("[GET /api/admin/terms-acceptance]", error);
     return adminErrorResponse(error, "Terms acceptance report is unavailable");
+  }
+}
+
+// Resets signatures: { dealerIds, confirmation }. resetDealerSignatures checks the confirmation and writes the audit log.
+export async function POST(request: NextRequest) {
+  try {
+    const actor = await requireAdminOnly();
+    const body = await request.json().catch(() => null);
+    const ids: unknown = body?.dealerIds;
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && /^\d+$/.test(id)) || typeof body?.confirmation !== "string") {
+      throw new AdminRouteError("INVALID_REQUEST", "dealerIds and confirmation are required");
+    }
+
+    const reset = await resetDealerSignatures(actor, ids.map(BigInt), body.confirmation);
+    return NextResponse.json(adminDetailResponse({ reset }));
+  } catch (error) {
+    console.error("[POST /api/admin/terms-acceptance]", error);
+    return adminErrorResponse(error, "Could not reset signatures");
   }
 }
 

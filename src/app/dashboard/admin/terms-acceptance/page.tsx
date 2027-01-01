@@ -34,6 +34,9 @@ export default function TermsAcceptancePage() {
   const [search, setSearch] = useState("");
   const [docDealer, setDocDealer] = useState<TermsRow | null>(null);
   const [toggling, setToggling] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [resetting, setResetting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function toggleActive(row: TermsRow) {
     const active = !row.active;
@@ -118,6 +121,30 @@ export default function TermsAcceptancePage() {
     });
   }, [rows, tab, search]);
 
+  // Only dealers who accepted have anything to reset. Ticks survive a search or tab change,
+  // so the bar and the popup always show the full selection.
+  const selectedRows = rows.filter((row) => row.acceptedAt && selected.has(row.id));
+  const resettable = visible.filter((row) => row.acceptedAt);
+  const allTicked = resettable.length > 0 && resettable.every((row) => selected.has(row.id));
+
+  function tick(targets: TermsRow[], on: boolean) {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const row of targets) {
+        if (on) next.add(row.id);
+        else next.delete(row.id);
+      }
+      return next;
+    });
+  }
+
+  function handleReset(ids: Set<string>) {
+    setRows((current) => current.map((row) => (ids.has(row.id) ? { ...row, acceptedAt: null, signaturePending: false } : row)));
+    setSelected(new Set());
+    setResetting(false);
+    setNotice(`Signature reset for ${ids.size} ${ids.size === 1 ? "dealer" : "dealers"}. They must accept and sign again the next time they open the platform.`);
+  }
+
   return (
     <main className="min-h-screen bg-[#f4f6fa] px-6 py-7 text-[#1f2937]">
       <div className="admin-page-shell">
@@ -200,10 +227,36 @@ export default function TermsAcceptancePage() {
           />
         </div>
 
+        {notice && <p role="status" className="mb-4 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</p>}
+
+        {selectedRows.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+            <span>{selectedRows.length} {selectedRows.length === 1 ? "dealer" : "dealers"} selected</span>
+            <button type="button" onClick={() => setSelected(new Set())} className="underline">Clear</button>
+            <button
+              type="button"
+              onClick={() => { setNotice(null); setResetting(true); }}
+              className="ml-auto h-8 rounded bg-red-600 px-3 text-xs font-medium text-white hover:bg-red-700"
+            >
+              {selectedRows.length === 1 ? "Reset signature" : "Reset signatures"}
+            </button>
+          </div>
+        )}
+
         <div className="overflow-x-auto rounded border border-[#dfe3ec] bg-white shadow-sm">
           <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="bg-[#f7f9fc] text-xs uppercase tracking-wide text-[#667085]">
               <tr>
+                <th className="w-10 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all accepted dealers in this list"
+                    title="Select all accepted dealers in this list"
+                    checked={allTicked}
+                    disabled={resettable.length === 0}
+                    onChange={(event) => tick(resettable, event.target.checked)}
+                  />
+                </th>
                 <th className="px-4 py-3">Dealer</th>
                 <th className="px-4 py-3">Contact</th>
                 <th className="px-4 py-3">Location</th>
@@ -215,21 +268,31 @@ export default function TermsAcceptancePage() {
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-[#667085]">Loading...</td>
+                  <td colSpan={7} className="px-4 py-8 text-center text-[#667085]">Loading...</td>
                 </tr>
               )}
               {!loading && error && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-red-500">{error}</td>
+                  <td colSpan={7} className="px-4 py-8 text-center text-red-500">{error}</td>
                 </tr>
               )}
               {!loading && !error && visible.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-[#667085]">No dealers match this filter.</td>
+                  <td colSpan={7} className="px-4 py-8 text-center text-[#667085]">No dealers match this filter.</td>
                 </tr>
               )}
               {!loading && !error && visible.map((row) => (
                 <tr key={row.id} className="border-t border-[#eef1f6]">
+                  <td className="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${row.businessName}`}
+                      title={row.acceptedAt ? "Select to reset the signature" : "Nothing to reset: this dealer hasn't accepted yet"}
+                      checked={Boolean(row.acceptedAt) && selected.has(row.id)}
+                      disabled={!row.acceptedAt}
+                      onChange={(event) => tick([row], event.target.checked)}
+                    />
+                  </td>
                   <td className="px-4 py-3">
                     <div className="font-medium text-[#1f2937]">{row.businessName}</div>
                     <div className="text-xs text-[#667085]">{row.dealerCode || "No code"}</div>
@@ -289,8 +352,84 @@ export default function TermsAcceptancePage() {
         </div>
       </div>
 
+      {resetting && selectedRows.length > 0 && (
+        <ResetSignaturesModal dealers={selectedRows} onClose={() => setResetting(false)} onReset={handleReset} />
+      )}
       {docDealer && <DealerDocumentModal dealer={docDealer} onClose={() => setDocDealer(null)} />}
     </main>
+  );
+}
+
+// Typed confirmation: the dealer's email for one dealer, CONFIRM for several. The server checks it again.
+function ResetSignaturesModal({ dealers, onClose, onReset }: { dealers: TermsRow[]; onClose: () => void; onReset: (ids: Set<string>) => void }) {
+  const single = dealers.length === 1;
+  const expected = single ? dealers[0].email ?? "" : "CONFIRM";
+  const [typed, setTyped] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const matches = expected !== "" && (single ? typed.trim().toLowerCase() === expected.trim().toLowerCase() : typed === expected);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!matches || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const ids = dealers.map((dealer) => dealer.id);
+      const response = await fetch("/api/admin/terms-acceptance", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dealerIds: ids, confirmation: typed }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.msg || payload?.message || "Could not reset signatures.");
+      onReset(new Set(ids));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reset signatures.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+      <form onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="reset-title" className="flex max-h-[90vh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded bg-white p-5 text-sm shadow-xl">
+        <h2 id="reset-title" className="text-base font-semibold">
+          {single ? `Reset signature for ${dealers[0].businessName}?` : `Reset signatures for ${dealers.length} dealers?`}
+        </h2>
+        <p className="text-[#667085]">
+          {single ? "This dealer" : "These dealers"} will be blocked from the platform until they accept and sign the agreement again.
+          Earlier signatures stay on record but no longer count.
+        </p>
+        {!single && (
+          <ul className="max-h-40 shrink-0 overflow-y-auto rounded border border-[#eef1f6] bg-[#f7f9fc] px-3 py-2 text-xs text-[#59677a]">
+            {dealers.map((dealer) => <li key={dealer.id}>{dealer.businessName}{dealer.dealerCode ? ` · ${dealer.dealerCode}` : ""}</li>)}
+          </ul>
+        )}
+        <label htmlFor="reset-confirmation" className="text-[#344054]">
+          {single ? "Type the dealer's email to confirm:" : "Type this in capitals to confirm:"}
+          <span className="mt-1 block select-all break-all font-semibold text-[#1f2937]">{expected || "This dealer has no email"}</span>
+        </label>
+        <input
+          id="reset-confirmation"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          className="h-9 w-full rounded border border-[#d6dbe4] px-3 outline-none focus:border-[#5d7df0] focus:ring-2 focus:ring-[#dfe6ff]"
+        />
+        {error && <p role="alert" className="text-red-500">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={saving} className="h-9 rounded border border-[#d6dbe4] bg-white px-4 font-medium text-[#344054] hover:bg-[#f7f9fc] disabled:opacity-50">
+            Cancel
+          </button>
+          <button type="submit" disabled={!matches || saving} className="h-9 rounded bg-red-600 px-4 font-medium text-white hover:bg-red-700 disabled:opacity-40">
+            {saving ? "Resetting..." : single ? "Reset signature" : "Reset signatures"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

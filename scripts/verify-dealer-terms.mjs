@@ -66,7 +66,7 @@ try {
   const { extendDealerCredit, getCollectiveLedger, getDealerLedger, recordLedgerPayment, setLedgerBillCreditNote, setLedgerBillDebitNote, updateLedgerBill } = await import('@/lib/ledgerSystem');
   const { cancelPostgresOrder } = await import('@/lib/postgresOrderStatus');
   const { fillDealerFields } = await import('@/server/terms-content');
-  const { agreementView, dealersMissingSignature } = await import('@/server/terms-signatures');
+  const { agreementView, dealersMissingSignature, resetDealerSignatures } = await import('@/server/terms-signatures');
   const { DEFAULT_TERMS_BLOCKS, formatAgreementDate } = await import('@/components/terms/TermsDocument');
   const { applyOrderEdit } = await import('@/lib/orderEditApply');
   const { buildOrderEditRevision } = await import('@/lib/orderOverlays');
@@ -391,6 +391,37 @@ try {
     assert(await adminSees('Not signed yet'));
     assert.equal(await missing(), true);
     await prisma.appSetting.delete({ where: { key: `terms:dealer:${CRED.id}` } });
+  });
+  await check('resetting signatures needs the typed confirmation, keeps the old rows and asks the dealer to sign again', async () => {
+    const dealerActor = { role: 'DEALER', dealerId: CRED.id, userId: CRED.userId };
+    const accepted = async (dealer) => (await prisma.dealerProfile.findUniqueOrThrow({ where: { id: dealer.id } })).termsAcceptedAt;
+    const { email } = await prisma.user.findUniqueOrThrow({ where: { id: CRED.userId } });
+    const rows = await prisma.termsSignature.count({ where: { dealerId: CRED.id } });
+    assert.deepEqual((await agreementView(dealerActor, CRED.id)).signable, []);
+
+    for (const [ids, typed] of [[[CRED.id], 'CONFIRM'], [[CRED.id, CRED.id], 'CONFIRM'], [[CRED.id, ADV.id], 'confirm'], [[CRED.id, ADV.id], email], [[], 'CONFIRM'], [[CRED.id, 999999n], 'CONFIRM']]) {
+      await assert.rejects(resetDealerSignatures(adminActor, ids, typed), (error) => ['INVALID_REQUEST', 'CONFLICT'].includes(error.code));
+    }
+    assert(await accepted(CRED), 'a refused reset must change nothing');
+
+    const before = await accepted(CRED);
+    assert.equal(await resetDealerSignatures(adminActor, [CRED.id], ` ${email.toUpperCase()} `), 1);
+    assert.equal(await accepted(CRED), null);
+    assert(await accepted(ADV), 'other dealers are untouched');
+    const view = await agreementView(dealerActor, CRED.id);
+    assert.deepEqual(view.signable, ['Dealer signature']);
+    assert.deepEqual(Object.keys(view.signatures), ['Authorized Signatory'], "only the dealer's own signature is reset");
+    assert.equal(await prisma.termsSignature.count({ where: { dealerId: CRED.id } }), rows);
+    const log = await prisma.authAuditLog.findFirstOrThrow({ where: { eventType: 'DEALER_SIGNATURES_RESET' } });
+    assert.deepEqual(log.oldValues.accepted, [{ dealerId: String(CRED.id), termsAcceptedAt: before.toISOString() }]);
+
+    // Signing again counts, and the new signature replaces the old one.
+    await prisma.termsSignature.create({ data: { dealerId: CRED.id, slot: 'Dealer signature', signerUserId: CRED.userId, signerRole: 'DEALER', signerName: 'IT again', image: 'y', document: [] } });
+    await prisma.dealerProfile.update({ where: { id: CRED.id }, data: { termsAcceptedAt: new Date() } });
+    assert.equal((await agreementView(dealerActor, CRED.id)).signatures['Dealer signature'].signerName, 'IT again');
+
+    assert.equal(await resetDealerSignatures(adminActor, [CRED.id, ADV.id], 'CONFIRM'), 2);
+    assert.deepEqual([await accepted(CRED), await accepted(ADV)], [null, null]);
   });
 
   // ── Switching through the dealer edit (what an admin actually does) ─────────
