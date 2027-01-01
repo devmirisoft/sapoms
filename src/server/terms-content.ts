@@ -60,7 +60,8 @@ export async function dealerTermsUpdatedAt(dealerId: bigint): Promise<Date | nul
   return isTermsUpdatedSinceAccepted(updatedAt, profile?.termsAcceptedAt) ? updatedAt : null;
 }
 
-// Returns null when the payload isn't a list of known blocks; blank blocks are dropped.
+// Blank blocks are dropped. Returns null when the payload isn't a list of known blocks or nothing is left:
+// dealers would be asked to accept a blank page. To show no terms, switch the document off instead.
 export function parseTermsBlocks(input: unknown): TermsBlock[] | null {
   if (!Array.isArray(input) || input.length > 500) return null;
   const blocks: TermsBlock[] = [];
@@ -70,7 +71,7 @@ export function parseTermsBlocks(input: unknown): TermsBlock[] | null {
     if (!TERMS_BLOCK_TYPES.includes(type) || typeof text !== "string" || text.length > 20000) return null;
     if (text.trim()) blocks.push({ type, text: text.trim() });
   }
-  return blocks;
+  return blocks.length ? blocks : null;
 }
 
 export async function saveTermsBlocks(blocks: TermsBlock[], dealerId?: bigint) {

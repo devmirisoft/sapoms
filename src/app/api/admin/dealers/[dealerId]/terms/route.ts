@@ -27,7 +27,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
     const id = parseBigIntRouteParam((await params).dealerId, "dealerId");
     const body = await request.json().catch(() => null);
     const blocks = parseTermsBlocks(body?.blocks);
-    if (!blocks) throw new AdminRouteError("INVALID_REQUEST", "Invalid terms content");
+    if (!blocks) throw new AdminRouteError("INVALID_REQUEST", "Terms content is empty or invalid");
 
     await saveTermsBlocks(blocks, id);
     await auditAdminAction({ actor, request, eventType: "DEALER_TERMS_UPDATED", route: "/api/admin/dealers/[dealerId]/terms", requestId: requestIdFrom(request) });
