@@ -262,10 +262,11 @@ export function buildInvoiceProductName(productName, productNote) {
 }
 
 /**
- * Invoice description cell: "<Cat. No> - <Product name>" plus the product note
- * on its own line (rendered bold + italic by the PDF generator).
+ * Invoice description cell: "<Cat. No> - <Product name>", the product's
+ * specifications on the next line, plus the product note on its own line
+ * (rendered bold + italic by the PDF generator).
  *
- * @param {{ productName?: unknown, catalogueNumber?: unknown, productNote?: unknown, isPriority?: boolean }} input
+ * @param {{ productName?: unknown, catalogueNumber?: unknown, specification?: unknown, productNote?: unknown, isPriority?: boolean }} input
  * @returns {{ mainText: string, noteText: string }}
  */
 export function buildInvoiceDescriptionMeta(input) {
@@ -275,6 +276,7 @@ export function buildInvoiceDescriptionMeta(input) {
 
   const mainLines = [
     catNumber && productName ? catNumber + " - " + productName : baseName,
+    String(input?.specification ?? "").trim(),
     input?.isPriority ? "[PRIORITY DELIVERY]" : "",
   ].filter(Boolean);
 
