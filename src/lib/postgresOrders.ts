@@ -476,8 +476,22 @@ export async function actorWhere(actor: OrdersActor, assignedDealerIds: Array<st
     return actor.isAsm || actor.isSalesManager ? staffScope : { rsmApprovalStatus: "ACCEPTED", ...staffScope };
   }
   // Accountant only sees orders that were accepted or have started dispatch.
+  // Tagged staff / ticked regions narrow that to orders whose assigned Staff
+  // is tagged or whose dealer is in a ticked region; with neither, every such order.
   if (actor.role === "accountant") {
-    return { OR: [{ acceptanceStatus: "ACCEPTED" }, { fulfilmentStatus: { not: "PENDING" } }] };
+    const accepted: Prisma.OrderWhereInput = { OR: [{ acceptanceStatus: "ACCEPTED" }, { fulfilmentStatus: { not: "PENDING" } }] };
+    const tags = /^\d+$/.test(actor.actorId)
+      ? await prisma.accountantProfile.findUnique({ where: { id: BigInt(actor.actorId) }, select: { taggedStaffIds: true, regions: true } })
+      : null;
+    if (!tags || (!tags.taggedStaffIds.length && !tags.regions.length)) return accepted;
+    return {
+      AND: [accepted, {
+        OR: [
+          ...(tags.taggedStaffIds.length ? [{ assignedStaffId: { in: tags.taggedStaffIds } }] : []),
+          ...(tags.regions.length ? [{ dealer: { region: { in: tags.regions } } }] : []),
+        ],
+      }],
+    };
   }
   return {};
 }

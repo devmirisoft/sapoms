@@ -52,6 +52,7 @@ interface Dealer {
 interface WalletTransaction {
   id: string
   type: 'credit' | 'debit'
+  direction: 'credit' | 'debit'
   amount: number
   balanceBefore: number
   balanceAfter: number

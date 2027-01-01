@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type FormEvent, type Ref } from "react"
+import { useCallback, useEffect, useState, type FormEvent, type Ref } from "react"
 import Image from "next/image"
 import { Eye, EyeOff, RotateCcw } from "lucide-react"
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp"
@@ -19,6 +19,44 @@ const otpSlotClass =
   "h-11 w-10 rounded-xl border-0 bg-[#ebebeb] text-[15px] font-bold text-slate-900 first:rounded-xl last:rounded-xl data-[active=true]:bg-white data-[active=true]:ring-2 data-[active=true]:ring-[#0a9bdb]"
 
 export const SPAM_FOLDER_HINT = "Didn't receive the code? Please check your spam folder."
+
+// The server sends at most one code per account every 30 seconds; Resend waits it out.
+export const RESEND_COOLDOWN_SECONDS = 30
+
+// Whole seconds left on a countdown, ticking once a second; start(n) (re)starts it, start(0) clears it.
+export function useCountdown(): [number, (seconds: number) => void] {
+  const [until, setUntil] = useState(0)
+  const [now, setNow] = useState(0)
+  useEffect(() => {
+    if (!until) return
+    const id = setInterval(() => {
+      const t = Date.now()
+      setNow(t)
+      if (t >= until) clearInterval(id)
+    }, 1000)
+    return () => clearInterval(id)
+  }, [until])
+  const start = useCallback((seconds: number) => {
+    const t = Date.now()
+    setNow(t)
+    setUntil(seconds > 0 ? t + seconds * 1000 : 0)
+  }, [])
+  return [until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0, start]
+}
+
+export function ResendCodeButton({ secondsLeft, disabled, onClick }: { secondsLeft: number; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled || secondsLeft > 0}
+      className="flex items-center gap-1.5 text-[12px] font-semibold text-brand-600 hover:text-brand-500 disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      <RotateCcw size={12} />
+      {secondsLeft > 0 ? `Resend in ${secondsLeft}s` : "Resend Code"}
+    </button>
+  )
+}
 
 // Every code entry box goes through here, so none can ship without the spam-folder hint.
 export function OtpCodeField({
@@ -90,6 +128,7 @@ export default function ForgotPasswordForm({
   const [showPw, setShowPw] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
+  const [resendIn, startResend] = useCountdown()
 
   const codeComplete = otp.length === 6
 
@@ -101,6 +140,7 @@ export default function ForgotPasswordForm({
       setLoading(true)
       const res = await postJson("/api/auth/password-reset/request", { email })
       if (!res.ok) return setError("Unable to send the code. Please try again.")
+      startResend(RESEND_COOLDOWN_SECONDS)
       setCodeSent(true)
       setOtp("")
       setNotice(res.message)
@@ -165,7 +205,7 @@ export default function ForgotPasswordForm({
           />
           {!codeSent && (
             <span className="mt-2 block pl-2 text-[12px] text-slate-400">
-              Admins and accountants: contact your administrator to reset your password.
+              Admin accounts can&apos;t be reset here. Contact your administrator.
             </span>
           )}
         </label>
@@ -174,15 +214,7 @@ export default function ForgotPasswordForm({
           <div>
             <OtpCodeField value={otp} onChange={setOtp} disabled={loading} notice={notice} />
             <div className="mt-2 flex justify-end">
-              <button
-                type="button"
-                onClick={sendCode}
-                disabled={loading}
-                className="flex items-center gap-1.5 text-[12px] font-semibold text-brand-600 hover:text-brand-500 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <RotateCcw size={12} />
-                Resend Code
-              </button>
+              <ResendCodeButton secondsLeft={resendIn} disabled={loading} onClick={sendCode} />
             </div>
           </div>
         )}

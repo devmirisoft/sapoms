@@ -187,7 +187,7 @@ async function applyUserStatus(tx: Prisma.TransactionClient, userId: bigint, sta
 // An admin-set password logs the staff member out everywhere: the old
 // credential is gone, so every session and token minted under it must die too.
 async function applyPasswordReset(tx: Prisma.TransactionClient, userId: bigint, password: string) {
-  await tx.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(password), tokenVersion: { increment: 1 } } });
+  await tx.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(password), tokenVersion: { increment: 1 }, failedLoginCount: 0, loginLockedUntil: null } });
   await tx.authSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
 }
 

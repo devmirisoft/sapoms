@@ -21,9 +21,11 @@ test("order access resolves only PostgreSQL lookup identities", () => {
 });
 
 test("order access enforces admin dealer staff and accountant scopes", () => {
-  assert.match(source.source, /role === "admin" \|\| options\.actor\.role === "accountant"/);
+  assert.match(source.source, /if \(options\.actor\.role === "admin"\) return result\(order\);/);
   assert.match(source.source, /options\.actor\.role === "dealer"/);
-  assert.match(source.source, /options\.actor\.role === "staff"/);
+  // An Accountant's tagged staff / ticked regions hold on a direct URL too, not just in the list.
+  assert.match(source.source, /options\.actor\.role === "staff" \|\| options\.actor\.role === "accountant"\) \{\s*return await isInListScope\(/);
+  assert.match(source.postgresOrders, /if \(actor\.role === "accountant"\) \{[\s\S]*?taggedStaffIds[\s\S]*?regions/);
   assert.match(source.source, /assignedDealerIds/);
   assert.match(source.source, /This order is outside your assigned order scope/);
 });

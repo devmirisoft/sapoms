@@ -87,7 +87,13 @@ export async function openSettlementForWalletClosure(
 ) {
   const wallet = await client.dealerWallet.findUnique({ where: { dealerId } });
   const balancePaise = BigInt(wallet?.balancePaise ?? 0);
-  if (!wallet || balancePaise <= BigInt(0)) return null;
+  if (balancePaise < BigInt(0)) {
+    throw Object.assign(
+      new Error(`This dealer's wallet is short by Rs ${fromPaise(-balancePaise)}. Record that payment before switching to credit.`),
+      { status: 409, code: "wallet_negative" },
+    );
+  }
+  if (!wallet || balancePaise === BigInt(0)) return null;
 
   const existing = await client.walletSettlement.findFirst({
     where: { dealerId, status: WalletSettlementStatus.OPEN },

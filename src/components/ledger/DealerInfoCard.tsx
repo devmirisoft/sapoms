@@ -15,7 +15,8 @@ interface Dealer {
 
 export interface WalletTransaction {
   id: string;
-  type: "credit" | "debit";
+  type: string;
+  direction: "credit" | "debit";
   amount: number;
   balanceBefore: number;
   balanceAfter: number;
@@ -33,6 +34,7 @@ interface DealerInfoCardProps {
   onPayMoneyClick?: () => void;
   onAdjustWalletClick?: () => void;
   canAdjustWallet?: boolean;
+  onCorrectPaymentClick?: () => void;
   canRecordPayment?: boolean;
   /** False for credit-terms dealers: they pay against bills and have no wallet. */
   showWallet?: boolean;
@@ -60,6 +62,7 @@ export default function DealerInfoCard({
   onPayMoneyClick,
   onAdjustWalletClick,
   canAdjustWallet = false,
+  onCorrectPaymentClick,
   canRecordPayment = false,
   showWallet = true,
 }: DealerInfoCardProps) {
@@ -110,6 +113,14 @@ export default function DealerInfoCard({
               className="rounded-lg bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800"
             >
               Pay Money
+            </button>
+          )}
+          {showWallet && onCorrectPaymentClick && (
+            <button
+              onClick={onCorrectPaymentClick}
+              className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+            >
+              Correct Payment
             </button>
           )}
           {showWallet && canAdjustWallet && onAdjustWalletClick && (
@@ -175,7 +186,7 @@ export default function DealerInfoCard({
                 Wallet Balance
               </p>
             </div>
-            <p className="mt-3 text-2xl font-bold text-emerald-700">
+            <p className={`mt-3 text-2xl font-bold ${currentBalance < 0 ? "text-rose-600" : "text-emerald-700"}`}>
               {formatAmount(currentBalance)}
             </p>
             {walletLoading && (
@@ -204,15 +215,15 @@ export default function DealerInfoCard({
                 className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex items-start gap-3">
-                  <div className={`mt-0.5 flex h-8 w-8 items-center justify-center rounded-full ${transaction.type === "credit" ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
-                    {transaction.type === "credit" ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownLeft className="h-4 w-4" />}
+                  <div className={`mt-0.5 flex h-8 w-8 items-center justify-center rounded-full ${transaction.direction === "credit" ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
+                    {transaction.direction === "credit" ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownLeft className="h-4 w-4" />}
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-gray-900">
-                      {transaction.type === "credit" ? "Credit" : "Debit"} {formatAmount(transaction.amount)}
+                      {transaction.direction === "credit" ? "Credit" : "Debit"} {formatAmount(transaction.amount)}
                     </p>
                     <p className="text-xs text-gray-500">
-                      {transaction.reference || transaction.note || "Wallet transaction"}
+                      {[transaction.reference, transaction.note].filter(Boolean).join(" · ") || "Wallet transaction"}
                     </p>
                   </div>
                 </div>

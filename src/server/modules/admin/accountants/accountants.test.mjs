@@ -59,6 +59,17 @@ test("accountant identity and inactive rejection stay on PostgreSQL session auth
   assert.match(mapper, /accountantProfile/);
 });
 
+test("tagged staff and ticked regions narrow the accountant's order scope", () => {
+  const orders = read("src/lib/postgresOrders.ts");
+  const branch = orders.slice(orders.indexOf('if (actor.role === "accountant")'), orders.indexOf("// An RSM sees the orders"));
+  assert.match(branch, /select: \{ taggedStaffIds: true, regions: true \}/);
+  assert.match(branch, /assignedStaffId: \{ in: tags\.taggedStaffIds \}/);
+  assert.match(branch, /dealer: \{ region: \{ in: tags\.regions \} \}/);
+  assert.match(branch, /return accepted;/);
+  const repo = read("src/server/modules/admin/accountants/accountants.repository.ts");
+  assert.match(repo, /taggedStaffIds: \(input\.staffIds \?\? \[\]\)\.map\(BigInt\)/);
+});
+
 test("frontend accountant management calls PostgreSQL native admin routes", () => {
   const page = read("src/app/dashboard/admin/manageAccountants/add-account/page.tsx");
   const helper = read("src/lib/accountantauth.ts");

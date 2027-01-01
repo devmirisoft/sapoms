@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
 import { compatibilityFailure, compatibilitySuccess } from "@/server/http/compat-response";
 import { findActivePostgresUserByLoginIdentifier, normalizeLoginIdentifier } from "@/server/auth/providers/postgres-auth.provider";
-import { requiresEmailOtp, verifyEmailOtpForUser } from "@/server/auth/email-otp";
+import { canResetPasswordByEmail, verifyEmailOtpForUser } from "@/server/auth/email-otp";
 import { hashPassword } from "@/server/auth/password";
 import { writeAuthAuditLog } from "@/server/auth/session";
 
@@ -33,8 +33,8 @@ export async function POST(request: NextRequest) {
 
     loginIdentifier = normalizeLoginIdentifier(parsed.data.email);
     const actor = await findActivePostgresUserByLoginIdentifier(loginIdentifier);
-    // Admins and accountants never get emailed codes, so a code can never reset their passwords.
-    if (!requiresEmailOtp(actor.role)) throw new Error("Invalid credentials");
+    // The admin never gets an emailed reset code, so a code can never reset that password.
+    if (!canResetPasswordByEmail(actor.role)) throw new Error("Invalid credentials");
 
     const passwordHash = await hashPassword(parsed.data.newPassword);
     await verifyEmailOtpForUser(actor.userId, parsed.data.otp);
@@ -44,7 +44,8 @@ export async function POST(request: NextRequest) {
     await prisma.$transaction([
       prisma.user.update({
         where: { id: actor.userId },
-        data: { passwordHash, passwordUpdatedAt: now, tokenVersion: { increment: 1 } },
+        // A reset also opens a password login the lockout had closed.
+        data: { passwordHash, passwordUpdatedAt: now, tokenVersion: { increment: 1 }, failedLoginCount: 0, loginLockedUntil: null },
       }),
       prisma.authSession.updateMany({
         where: { userId: actor.userId, revokedAt: null },

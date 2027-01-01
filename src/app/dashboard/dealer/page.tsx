@@ -842,6 +842,11 @@ function DealerDashboardInner() {
                 <div className="icard" style={wallet?.status === "active" ? { borderColor: "rgba(52,199,89,.28)", background: "rgba(52,199,89,.045)" } : undefined}>
                   <div className="icard-lbl">Wallet Balance</div>
                   <div className="icard-val">{walletLoading ? "—" : fmtCurrency(wallet?.availableBalance ?? 0)}</div>
+                  {!walletLoading && (
+                    <div className="icard-sub">
+                      GST (18%): <strong style={{ color: "#c93400", fontWeight: 700 }}>{fmtCurrency(Number(wallet?.availableBalance ?? 0) * 0.18)}</strong> · To use: <strong style={{ color: "#248a3d", fontWeight: 700 }}>{fmtCurrency(Number(wallet?.availableBalance ?? 0) * 0.82)}</strong>
+                    </div>
+                  )}
                   <div className="icard-sub">Running balance after successful orders</div>
                   <div className={`icard-badge ${wallet?.status === "active" ? (Number(wallet.availableBalance) > 0 ? "badge-green" : "badge-red") : "badge-blue"}`}>
                     {walletLoading ? "Loading" : wallet?.status === "active" ? (Number(wallet.availableBalance) > 0 ? "Active" : "Exhausted") : "Inactive"}

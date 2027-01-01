@@ -104,6 +104,9 @@ model User {
   tokenVersion       Int        @default(1) @map("token_version")
   passwordUpdatedAt  DateTime?  @map("password_updated_at")
   lastLoginAt        DateTime?  @map("last_login_at")
+  /// Wrong passwords in a row; see claimLoginAttempt in postgres-auth.provider.ts.
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
+  loginLockedUntil   DateTime?  @map("login_locked_until")
   createdAt          DateTime   @default(now()) @map("created_at")
   updatedAt          DateTime   @updatedAt @map("updated_at")
   deletedAt          DateTime?  @map("deleted_at")
@@ -321,6 +324,10 @@ model AccountantProfile {
   displayName String  @map("display_name")
   designation String?
   imageUrl    String? @map("image_url")
+  // Order scope: orders whose assigned Staff is tagged, or whose dealer sits in
+  // a ticked region. Both empty = every accepted order.
+  taggedStaffIds BigInt[]      @default([]) @map("tagged_staff_ids")
+  regions        SalesRegion[] @default([])
 
   user User @relation(fields: [userId], references: [id])
 
@@ -1116,8 +1123,8 @@ model PaymentCorrectionRequest {
   id BigInt @id @default(autoincrement())
 
   dealerId            BigInt @map("dealer_id")
-  billId              BigInt @map("bill_id")
-  walletTransactionId BigInt @map("wallet_transaction_id")
+  billId              BigInt? @map("bill_id") // null: an advance dealer's wallet payment
+  walletTransactionId BigInt  @map("wallet_transaction_id")
 
   status PaymentCorrectionStatus @default(PENDING)
 
@@ -1143,7 +1150,7 @@ model PaymentCorrectionRequest {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   dealer            DealerProfile     @relation(fields: [dealerId], references: [id], onDelete: Cascade)
-  bill              LedgerBill        @relation(fields: [billId], references: [id], onDelete: Cascade)
+  bill              LedgerBill?       @relation(fields: [billId], references: [id], onDelete: Cascade)
   walletTransaction WalletTransaction @relation(fields: [walletTransactionId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])

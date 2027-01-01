@@ -72,10 +72,11 @@ async function findPostgresAccessOrder(id: string): Promise<Record<string, unkno
   return order ? postgresOrders.mapPostgresOrderToLegacy(order) : null;
 }
 
-async function canStaffAccessOrder(options: OrderAccessOptions, lookupId: string) {
+async function isInListScope(options: OrderAccessOptions, lookupId: string) {
   // A direct order URL runs the exact predicate the order list uses: the
   // Sales Manager chain for ASM/RSM, the RSM-approval gate and warehouse
-  // isolation for plain Staff. Anything looser would leak orders by URL.
+  // isolation for plain Staff, accepted orders narrowed by tagged staff and
+  // ticked regions for an Accountant. Anything looser would leak orders by URL.
   const { isOrderInActorScope } = await import("@/lib/postgresOrders");
   return isOrderInActorScope(options.actor, lookupId, options.assignedDealerIds);
 }
@@ -84,15 +85,15 @@ async function applyActorAccess(order: Record<string, unknown> | null, options: 
   if (!order) return result(null);
   if (!options) return forbiddenResult();
 
-  if (options.actor.role === "admin" || options.actor.role === "accountant") return result(order);
+  if (options.actor.role === "admin") return result(order);
 
   const dealerId = resolveOrderDealerId(order);
   if (options.actor.role === "dealer") {
     return dealerId && dealerId === safeText(options.actor.actorId) ? result(order) : forbiddenResult();
   }
 
-  if (options.actor.role === "staff") {
-    return await canStaffAccessOrder(options, lookupId) ? result(order) : forbiddenResult();
+  if (options.actor.role === "staff" || options.actor.role === "accountant") {
+    return await isInListScope(options, lookupId) ? result(order) : forbiddenResult();
   }
 
   return forbiddenResult();
