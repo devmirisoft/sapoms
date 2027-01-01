@@ -32,6 +32,7 @@ type OrderItem = {
   remarks?: string
   order_note?: string
   note?: string
+  Dealer_Name?: string
   approvalRemarks?: OrderApprovalRemark[]
   displayRemark?: string
   priority?: string | boolean
@@ -398,7 +399,7 @@ export default function DispatchStatusPage() {
 
                       <td className="px-4 py-4 text-gray-500 text-xs">
                         {item.displayRemark || item.remark || "—"}
-                        <OrderRemarksDisclosure remarks={formatOrderRemarks(item.order_note || item.note, item.approvalRemarks)} />
+                        <OrderRemarksDisclosure remarks={formatOrderRemarks(item.order_note || item.note, item.approvalRemarks, item.Dealer_Name)} />
                       </td>
 
                       <td className="px-4 py-4">
