@@ -25,6 +25,7 @@ type DealerResponse = {
 
 // Collective ledger rows carry the per-dealer balance figures
 type LedgerDealer = Dealer & {
+  assignedSm?: string
   totalDebit?: number
   totalCredit?: number
   netBalance?: number
@@ -105,6 +106,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
     return rows.filter(d =>
       d.Dealer_Name?.toLowerCase().includes(needle) ||
       d.Dealer_City?.toLowerCase().includes(needle) ||
+      d.assignedSm?.toLowerCase().includes(needle) ||
       d.Dealer_Number?.includes(needle)
     )
   }, [data, q])
@@ -117,7 +119,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="bg-white w-full max-w-4xl rounded-2xl shadow-xl border border-gray-200 overflow-hidden my-auto"
+        className="bg-white w-full max-w-5xl rounded-2xl shadow-xl border border-gray-200 overflow-hidden my-auto"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
@@ -180,6 +182,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">S.No.</th>
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">Dealer</th>
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">City</th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">Assigned SM</th>
                   <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wide">Billed</th>
                   <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wide">Paid</th>
                   <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wide">Pending Due</th>
@@ -189,7 +192,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
               <tbody className="divide-y divide-gray-100">
                 {isLoading && Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i}>
-                    {Array.from({ length: 7 }).map((_, j) => (
+                    {Array.from({ length: 8 }).map((_, j) => (
                       <td key={j} className="px-4 py-4"><div className={`${SHIMMER} h-4 w-full`} /></td>
                     ))}
                   </tr>
@@ -197,7 +200,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
 
                 {!isLoading && dues.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-6 py-12 text-center text-gray-400 text-sm">
+                    <td colSpan={8} className="px-6 py-12 text-center text-gray-400 text-sm">
                       {q ? 'No dealers found matching your search' : 'No pending dues — all dealers are settled'}
                     </td>
                   </tr>
@@ -228,6 +231,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
                         {dealer.Dealer_City || '—'}
                       </span>
                     </td>
+                    <td className="px-4 py-3 text-gray-700 text-xs">{dealer.assignedSm || '—'}</td>
                     <td className="px-4 py-3 text-right text-gray-600 text-xs">{fmtINR(Number(dealer.totalDebit || 0))}</td>
                     <td className="px-4 py-3 text-right text-emerald-600 text-xs">{fmtINR(Number(dealer.totalCredit || 0))}</td>
                     <td className="px-4 py-3 text-right font-bold text-red-600">{fmtINR(Number(dealer.netBalance || 0))}</td>
@@ -240,7 +244,7 @@ function PendingDuesModal({ onClose }: { onClose: () => void }) {
               {!isLoading && dues.length > 0 && (
                 <tfoot>
                   <tr className="bg-gray-50 border-t border-gray-200">
-                    <td colSpan={5} className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                    <td colSpan={6} className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wide">
                       Total
                     </td>
                     <td className="px-4 py-3 text-right font-bold text-red-600">{fmtINR(totalDue)}</td>

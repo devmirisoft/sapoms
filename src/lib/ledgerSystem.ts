@@ -362,7 +362,16 @@ function unpaidInvoiceBalance(bills: Array<{ billAmountPaise: bigint; paidAmount
 export async function getCollectiveLedger(actor: AuthActor) {
   const dealers = await prisma.dealerProfile.findMany({
     where: dealerWhereForActor(actor),
-    include: { user: { select: { email: true, status: true } }, wallet: true },
+    include: {
+      user: { select: { email: true, status: true } },
+      wallet: true,
+      // Sales Managers (Staff with staffRoleType "1") actively assigned to the dealer.
+      staffAssignments: {
+        where: { active: true, staff: { staffRoleType: "1", user: { status: "ACTIVE", deletedAt: null } } },
+        select: { staff: { select: { displayName: true } } },
+        orderBy: { assignedAt: "desc" },
+      },
+    },
     orderBy: { businessName: "asc" },
   });
   const dealerIds = dealers.map((dealer) => dealer.id);
@@ -377,7 +386,8 @@ export async function getCollectiveLedger(actor: AuthActor) {
     const dealerTransactions = transactions.filter((tx) => tx.dealerId === dealer.id);
     const dealerBills = bills.filter((bill) => bill.dealerId === dealer.id);
     const summary = summaryFrom(dealerOrders, dealerTransactions, dealerBills);
-    return { ...normalizeDealer(dealer, dealer.wallet), totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance, accountBook: summary.accountBook, pendingDues: unpaidInvoiceBalance(dealerBills) };
+    const assignedSm = dealer.staffAssignments.map((assignment) => assignment.staff.displayName).join(", ");
+    return { ...normalizeDealer(dealer, dealer.wallet), assignedSm, totalDebit: summary.totalDebit, totalCredit: summary.totalCredit, netBalance: summary.netBalance, accountBook: summary.accountBook, pendingDues: unpaidInvoiceBalance(dealerBills) };
   });
 }
 
