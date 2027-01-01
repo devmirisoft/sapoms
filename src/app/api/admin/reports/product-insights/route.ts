@@ -5,11 +5,13 @@ import { prisma } from "@/server/db/prisma";
 import { requireAdmin } from "@/server/admin/admin-route";
 import { adminErrorResponse } from "@/server/admin/admin-errors";
 import { formatSalesRegionLabel } from "@/lib/salesRegions";
-import { findCatalogueEntry } from "@/lib/catalogue";
+import { findCatalogueEntry, rankCatalogueMatches } from "@/lib/catalogue";
 import { loadCatalogue } from "@/server/modules/products/catalogue";
 import { cityName } from "@/server/modules/staff-dashboard-charts";
 import {
   buildProductInsights,
+  buildProductSearch,
+  matchesCatNo,
   mainProductCategory,
   productSubcategory,
   DEALER_FILTER_KEYS,
@@ -19,6 +21,7 @@ import {
   type Dimension,
   type FilterKey,
   type InsightFilters,
+  type PlacePicks,
   type ProductInsights,
   type RankBy,
 } from "@/server/reports/productInsights";
@@ -48,7 +51,7 @@ const itemSelect = {
 
 const orderSelect = {
   id: true, orderNumber: true, dealerId: true,
-  dealer: { select: { businessName: true, city: true, region: true } },
+  dealer: { select: { businessName: true, city: true, state: true, region: true } },
   salesManager: { select: { id: true, displayName: true, staffRoleType: true, parentAsm: { select: { id: true, displayName: true } } } },
 } satisfies Prisma.OrderSelect;
 
@@ -70,6 +73,7 @@ function lineDimensions(
     dealerId: order.dealerId.toString(),
     dealer: order.dealer.businessName,
     city: cityName(order.dealer.city),
+    state: cityName(order.dealer.state),
     regionKey: order.dealer.region ?? "none",
     region: order.dealer.region ? formatSalesRegionLabel(order.dealer.region) : "No region",
     smId: sm ? sm.id.toString() : "none",
@@ -107,6 +111,48 @@ async function loadOrders(from: Date | null, to: Date | null) {
   }));
 }
 
+/** Dispatched quantities by dispatch date; `catNo` only narrows the query, matchesCatNo decides. */
+async function loadDispatched(from: Date | null, to: Date | null, catNo = "") {
+  const contains = { contains: catNo, mode: "insensitive" as const };
+  const [rows, { index }] = await Promise.all([
+    prisma.orderItemDispatch.findMany({
+      where: {
+        status: "DISPATCHED",
+        ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+        ...(catNo ? { orderItem: { OR: [{ catalogueNumberSnapshot: contains }, { skuSnapshot: contains }] } } : {}),
+      },
+      select: {
+        quantity: true,
+        order: { select: orderSelect },
+        orderItem: { select: { ...itemSelect, packSize: true, quantityPacks: true, finalAmountPaise: true } },
+      },
+    }),
+    loadCatalogue(),
+  ]);
+  return rows.map(({ order, orderItem, quantity }) => ({
+    ...lineDimensions(order, orderItem, index),
+    pieces: quantity * orderItem.packSize,
+    valuePaise: dispatchedValue(orderItem, quantity),
+  }));
+}
+
+/** Whether the catalogue has this number, and the closest numbers if it doesn't. */
+async function lookUpCatNo(catNo: string) {
+  const { products } = await loadCatalogue();
+  const numbers = new Map<string, { sku: string; name: string; searchSku: string; searchText: string }>();
+  for (const product of products) {
+    for (const { sku, name } of product.variants?.length ? product.variants : [product]) {
+      if (sku) numbers.set(sku, { sku, name: name || product.name || "", searchSku: sku.toLowerCase(), searchText: "" });
+    }
+  }
+  const options = Array.from(numbers.values());
+  const known = options.some(({ sku }) => matchesCatNo(sku, catNo));
+  return {
+    known,
+    suggestions: known ? [] : rankCatalogueMatches(options, catNo).matches.slice(0, 8).map(({ sku, name }) => ({ sku, name })),
+  };
+}
+
 async function loadStages(from: Date | null, to: Date | null) {
   const range = { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) };
   const hasRange = from !== null || to !== null;
@@ -121,14 +167,7 @@ async function loadStages(from: Date | null, to: Date | null) {
       },
       select: { ...itemSelect, quantityPacks: true, packSize: true, finalAmountPaise: true, order: { select: orderSelect } },
     }),
-    prisma.orderItemDispatch.findMany({
-      where: { status: "DISPATCHED", ...(hasRange ? { createdAt: range } : {}) },
-      select: {
-        quantity: true,
-        order: { select: orderSelect },
-        orderItem: { select: { ...itemSelect, packSize: true, quantityPacks: true, finalAmountPaise: true } },
-      },
-    }),
+    loadDispatched(from, to),
     loadCatalogue(),
   ]);
 
@@ -138,11 +177,7 @@ async function loadStages(from: Date | null, to: Date | null) {
       pieces: item.quantityPacks * item.packSize,
       valuePaise: Number(item.finalAmountPaise),
     })),
-    dispatched: dispatched.map(({ order, orderItem, quantity }) => ({
-      ...lineDimensions(order, orderItem, index),
-      pieces: quantity * orderItem.packSize,
-      valuePaise: dispatchedValue(orderItem, quantity),
-    })),
+    dispatched,
   };
 }
 
@@ -245,6 +280,15 @@ export async function GET(request: Request) {
     const detailSearch = params.get("detailSearch")?.trim().slice(0, 200) ?? "";
     const groupBy = (DIMENSIONS as readonly string[]).includes(params.get("groupBy") ?? "") ? (params.get("groupBy") as Dimension) : "region";
     const rankBy: RankBy = params.get("rankBy") === "value" ? "value" : "pieces";
+
+    const catNo = params.get("catNo")?.trim().slice(0, 200) ?? "";
+    if (catNo) {
+      const pick = (key: string) => params.get(key)?.trim().slice(0, 200) ?? "";
+      const picks: PlacePicks = { region: pick("pickRegion"), state: pick("pickState"), city: pick("pickCity") };
+      const search = buildProductSearch(await loadDispatched(from, to, catNo), { catNo, filters, picks, rankBy });
+      const lookup = search.places.region.length ? { known: true, suggestions: [] } : await lookUpCatNo(catNo);
+      return NextResponse.json({ success: true, data: { ...search, ...lookup } }, { headers: { "Cache-Control": "no-store" } });
+    }
 
     const [lines, unlinkedBills, orders, stages] = await Promise.all([
       loadBilledLines(from, to),

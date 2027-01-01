@@ -75,6 +75,7 @@ export type BilledLine = {
   dealerId: string;
   dealer: string;
   city: string; // tidied; "" when the dealer has none
+  state?: string; // tidied the same way; used by the Cat no search only
   regionKey: string; // "none" when unset
   region: string;
   smId: string; // "none" when the order has no sales manager
@@ -366,6 +367,66 @@ export function buildProductInsights(
 }
 
 export type ProductInsights = ReturnType<typeof buildProductInsights>;
+
+/** The Cat no search splits one product by place; a pick at one level narrows the levels below it. */
+export const PLACES = ["region", "state", "city", "dealer"] as const;
+export type Place = (typeof PLACES)[number];
+export type PlacePicks = Partial<Record<Exclude<Place, "dealer">, string>>;
+
+const PLACE_FIELD: Record<Place, (line: InsightLine) => Option> = {
+  region: FIELD.region,
+  state: (line) => (line.state ? { key: line.state, label: line.state } : { key: "none", label: "No state" }),
+  city: FIELD.city,
+  dealer: FIELD.dealer,
+};
+
+/** "50/8" finds that size; "50" finds every 50/x size, but never 150/8 or 500/1. */
+export function matchesCatNo(key: string, catNo: string) {
+  const needle = catNo.trim().toUpperCase();
+  const value = key.trim().toUpperCase();
+  return needle !== "" && (value === needle || value.startsWith(`${needle}/`) || value.startsWith(`${needle}-`));
+}
+
+function shares(lines: ProductStageLine[], field: (line: InsightLine) => Option, rankBy: RankBy) {
+  const groups = new Map<string, { option: Option; total: Tally }>();
+  const all = tally();
+  for (const line of lines) {
+    const option = field(line);
+    const group = groups.get(option.key) ?? { option, total: tally() };
+    add(group.total, line);
+    add(all, line);
+    groups.set(option.key, group);
+  }
+  const amount = (t: Tally) => (rankBy === "pieces" ? t.pieces : t.valuePaise);
+  return Array.from(groups.values(), ({ option, total }) => ({
+    ...option,
+    ...measures(total),
+    share: amount(all) > 0 ? Math.round((amount(total) / amount(all)) * 1000) / 10 : 0,
+  })).sort(rank(rankBy));
+}
+
+/** Where one catalogue number (or a whole base of sizes) was dispatched. */
+export function buildProductSearch(
+  dispatched: ProductStageLine[],
+  { catNo, filters, picks, rankBy }: { catNo: string; filters: InsightFilters; picks: PlacePicks; rankBy: RankBy },
+) {
+  const lines = dispatched.filter((line) => matchesCatNo(line.productKey, catNo) && matches(line, filters));
+  const picked = (levels: readonly Place[]) => lines.filter((line) =>
+    levels.every((place) => place === "dealer" || !picks[place] || PLACE_FIELD[place](line).key === picks[place]));
+  const scoped = picked(PLACES);
+  const total = tally();
+  for (const line of scoped) add(total, line);
+  return {
+    totals: measures(total),
+    sizes: shares(scoped, FIELD.product, rankBy),
+    // Each level ignores its own pick, so the places next to the picked one stay comparable.
+    places: Object.fromEntries(PLACES.map((place, index) => [
+      place, shares(picked(PLACES.slice(0, index)), PLACE_FIELD[place], rankBy),
+    ])) as Record<Place, ReturnType<typeof shares>>,
+  };
+}
+
+export type ProductSearch = ReturnType<typeof buildProductSearch>;
 
 /** The level below `dimension` in the drill order; the dealer is the floor. */
 export function nextDimension(dimension: Dimension): Dimension {
