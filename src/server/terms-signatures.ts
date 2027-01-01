@@ -2,8 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import type { AuthActor } from "@/server/auth/session";
 import { isAdminLike, isStaffLike } from "@/server/auth/sales-scope";
-import { fillDealerFields, getDealerTerms } from "@/server/terms-content";
-import type { SignatureView, TermsBlock } from "@/components/terms/TermsDocument";
+import { fillDealerFields, getAllSignBlocks, getDealerTerms, isTermsUpdatedSinceAccepted } from "@/server/terms-content";
+import { DATE_PLACEHOLDER, fillPlaceholders, formatAgreementDate, type SignatureView, type TermsBlock } from "@/components/terms/TermsDocument";
 
 // Who signs a slot, read from its label: "Dealer signature" -> the dealer, "Sales person's signature" ->
 // staff assigned to the dealer, anything else (e.g. "Authorized Signatory") -> an admin.
@@ -46,11 +46,47 @@ async function currentSignatures(dealerId: bigint, documentUpdatedAt: Date | nul
   return latest;
 }
 
-// A dealer's document as `actor` sees it: dealer values filled in, current signatures,
+// Which of these dealers still have a dealer slot to sign on their current document.
+// ponytail: matches labels as saved, so a placeholder inside a signature label always reads as unsigned.
+export async function dealersMissingSignature(dealerIds: bigint[]): Promise<Set<bigint>> {
+  const [documentOf, signed] = await Promise.all([
+    getAllSignBlocks(),
+    prisma.termsSignature.groupBy({ by: ["dealerId", "slot"], _max: { signedAt: true } }),
+  ]);
+  const latest = new Map(signed.map((row) => [`${row.dealerId}:${row.slot}`, row._max.signedAt]));
+  return new Set(dealerIds.filter((dealerId) => {
+    const { blocks, updatedAt } = documentOf(dealerId);
+    return signatureSlots(blocks).some((slot) => {
+      if (slotSigner(slot) !== "DEALER") return false;
+      const signedAt = latest.get(`${dealerId}:${slot}`);
+      return !signedAt || Boolean(updatedAt && signedAt <= updatedAt);
+    });
+  }));
+}
+
+// The day the dealer signed, or null while they still have to. A document with no dealer slot
+// counts as signed when it was accepted, unless it changed since.
+function agreementDate(dealerSlots: string[], signatures: Record<string, SignatureView>, acceptedAt: Date | null, updatedAt: Date | null) {
+  if (dealerSlots.length) {
+    return dealerSlots.every((slot) => signatures[slot]) ? new Date(signatures[dealerSlots[0]].signedAt) : null;
+  }
+  return acceptedAt && !isTermsUpdatedSinceAccepted(updatedAt, acceptedAt) ? acceptedAt : null;
+}
+
+// A dealer's document as `actor` sees it: dealer values and date filled in, current signatures,
 // and the unsigned slots `actor` may sign.
 export async function agreementView(actor: AuthActor, dealerId: bigint) {
   const terms = await getDealerTerms(dealerId);
-  const [blocks, signatures] = await Promise.all([fillDealerFields(terms.blocks, dealerId), currentSignatures(dealerId, terms.updatedAt)]);
+  const [filled, signatures, profile] = await Promise.all([
+    fillDealerFields(terms.blocks, dealerId),
+    currentSignatures(dealerId, terms.updatedAt),
+    prisma.dealerProfile.findUnique({ where: { id: dealerId }, select: { termsAcceptedAt: true } }),
+  ]);
+  const dealerSlots = signatureSlots(filled).filter((slot) => slotSigner(slot) === "DEALER");
+  const signedOn = agreementDate(dealerSlots, signatures, profile?.termsAcceptedAt ?? null, terms.updatedAt);
+  // The dealer is about to sign, so they see today; to anyone else today would look like a signing date.
+  const date = signedOn || actor.role === "DEALER" ? formatAgreementDate(signedOn ?? new Date()) : "Not signed yet";
+  const blocks = fillPlaceholders(filled, { [DATE_PLACEHOLDER]: date });
   const open = signatureSlots(blocks).filter((slot) => !signatures[slot]);
   const allowed = await Promise.all(open.map((slot) => canSignSlot(actor, dealerId, slot)));
   return { blocks, signatures, signable: open.filter((_, i) => allowed[i]), updatedAt: terms.updatedAt };

@@ -14,6 +14,7 @@ type TermsRow = {
   city: string | null;
   state: string | null;
   acceptedAt: string | null;
+  signaturePending: boolean;
   active: boolean;
   createdAt: string;
 };
@@ -244,6 +245,14 @@ export default function TermsAcceptancePage() {
                     }`}>
                       {row.acceptedAt ? "Accepted" : "Yet to accept"}
                     </span>
+                    {row.signaturePending && row.active && (
+                      <span
+                        title="Accepted, but the dealer hasn't signed the current document"
+                        className="ml-1.5 inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700"
+                      >
+                        Signature pending
+                      </span>
+                    )}
                     {!row.active && (
                       <span className="ml-1.5 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">Document off</span>
                     )}

@@ -25,13 +25,20 @@ export const DEALER_PLACEHOLDERS = [
   "[DEALER NAME]", "[DEALER ADDRESS]", "[MOBILE NUMBER]", "[DEALER GST]", "[DEALER PAN]",
   "[DISCOUNT]", "[TARGET]", "[CREDIT LIMIT]", "[CREDIT DAYS]",
 ] as const;
+// The day the dealer signed. Until then the dealer sees today and everyone else "Not signed yet" (see agreementView).
+export const DATE_PLACEHOLDER = "[DATE]";
 export type DealerPlaceholder = (typeof DEALER_PLACEHOLDERS)[number];
 
+// Always the date in India, whatever timezone the server runs in.
+export function formatAgreementDate(date: Date) {
+  return date.toLocaleDateString("en-IN", { dateStyle: "long", timeZone: "Asia/Kolkata" });
+}
+
 // Missing values keep their placeholder, so a gap in the dealer's profile stays visible.
-export function fillPlaceholders(blocks: TermsBlock[], values: Record<DealerPlaceholder, string | null>): TermsBlock[] {
+export function fillPlaceholders(blocks: TermsBlock[], values: Partial<Record<string, string | null>>): TermsBlock[] {
   return blocks.map((block) => ({
     ...block,
-    text: block.text.replace(/\[[A-Z ]+\]/g, (token) => values[token as DealerPlaceholder]?.trim() || token),
+    text: block.text.replace(/\[[A-Z ]+\]/g, (token) => values[token]?.trim() || token),
   }));
 }
 
@@ -77,7 +84,7 @@ function renderBody(text: string) {
 // The standard dealer agreement. Shown until an admin saves their own version, and loadable from the editor.
 export const DEFAULT_TERMS_BLOCKS: TermsBlock[] = ([
   ["h1", "AGREEMENT"],
-  ["p", "**Manufacturer:-** || **Date: September 4th, 2026**"],
+  ["p", "**Manufacturer:-** || **Date: [DATE]**"],
   ["p", "**OMSONS GLASSWARE PRIVATE LIMITED**\nKhuda Kalan to Sapehra Road, P.O. Pilkhani\nAmbala-133104\nState-HARYANA\nCountry-INDIA\nPh: +919992525018, 9992929169\nE-mail: info@omsonsnsl.com, sales@omsonsnsl.com\n**GST No: 06AACCO7631A1ZV**"],
   ["h5", "Dealer:-"],
   ["p", "==[DEALER NAME]==\n==[DEALER ADDRESS]==\nMobile Number: ==[MOBILE NUMBER]=="],
