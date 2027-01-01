@@ -1,6 +1,6 @@
 import { prisma } from "@/server/db/prisma";
 import { dealerTerms } from "@/lib/dealerCreditLimit";
-import { DEFAULT_TERMS_BLOCKS, TERMS_BLOCK_TYPES, fillPlaceholders, type TermsBlock } from "@/components/terms/TermsDocument";
+import { DEFAULT_TERMS_BLOCKS, TERMS_BLOCK_TYPES, fillPlaceholders, type DealerPlaceholder, type TermsBlock } from "@/components/terms/TermsDocument";
 
 const KEY = "terms";
 
@@ -12,6 +12,17 @@ export async function getDealerTerms(dealerId?: bigint): Promise<{ blocks: Terms
   const own = dealerId === undefined ? null : await prisma.appSetting.findUnique({ where: { key: dealerKey(dealerId) } });
   const row = own ?? await prisma.appSetting.findUnique({ where: { key: KEY } });
   return { blocks: row ? (row.value as TermsBlock[]) : DEFAULT_TERMS_BLOCKS, updatedAt: row?.updatedAt ?? null };
+}
+
+// Every dealer's signature rows at once, without loading the full documents.
+// Returns a lookup that falls back to the template, then the built-in default, like getDealerTerms.
+export async function getAllSignBlocks() {
+  const rows = await prisma.$queryRaw<{ key: string; updatedAt: Date; blocks: TermsBlock[] }[]>`
+    SELECT key, updated_at AS "updatedAt", jsonb_path_query_array(value, '$[*] ? (@.type == "sign")') AS blocks
+    FROM app_settings WHERE key = ${KEY} OR key LIKE ${`${KEY}:dealer:%`}`;
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  return (dealerId: bigint): { blocks: TermsBlock[]; updatedAt: Date | null } =>
+    byKey.get(dealerKey(dealerId)) ?? byKey.get(KEY) ?? { blocks: DEFAULT_TERMS_BLOCKS, updatedAt: null };
 }
 
 export async function getTermsBlocks(dealerId?: bigint): Promise<TermsBlock[]> {
@@ -30,9 +41,12 @@ export async function fillDealerFields(blocks: TermsBlock[], dealerId: bigint): 
   });
   if (!dealer) return blocks;
   // Advance dealers have no credit terms, even with credit days saved for a switch back.
-  const onCredit = dealerTerms(dealer, dealer.wallet) === "credit";
+  // Dealers with no terms set up yet keep the placeholder, so the gap stays visible.
+  const terms = dealerTerms(dealer, dealer.wallet);
+  const creditTerm = (value: string | null) =>
+    terms === "credit" ? value : terms === "advance" ? "Not applicable (100% advance payment)" : null;
   const rupees = (paise: bigint | null) => (paise === null ? null : `₹${(Number(paise) / 100).toLocaleString("en-IN")}`);
-  return fillPlaceholders(blocks, {
+  const values: Record<DealerPlaceholder, string | null> = {
     "[DEALER NAME]": dealer.businessName,
     "[DEALER ADDRESS]": [dealer.address, dealer.city, dealer.state, dealer.pincode].filter((part) => part?.trim()).join(", "),
     "[MOBILE NUMBER]": dealer.phone,
@@ -41,9 +55,10 @@ export async function fillDealerFields(blocks: TermsBlock[], dealerId: bigint): 
     "[DEALER PAN]": dealer.gstin?.trim().length === 15 ? dealer.gstin.trim().slice(2, 12) : null,
     "[DISCOUNT]": dealer.discountPercent === null ? null : `${Number(dealer.discountPercent)}%`,
     "[TARGET]": rupees(dealer.annualTargetPaise),
-    "[CREDIT LIMIT]": onCredit ? rupees(dealer.creditLimitPaise) : null,
-    "[CREDIT DAYS]": onCredit ? `${dealer.creditDays} DAYS` : null,
-  });
+    "[CREDIT LIMIT]": creditTerm(rupees(dealer.creditLimitPaise)),
+    "[CREDIT DAYS]": creditTerm(`${dealer.creditDays} DAYS`),
+  };
+  return fillPlaceholders(blocks, values);
 }
 
 // True when the document changed after the dealer accepted it; never-accepted dealers get the login modal instead.

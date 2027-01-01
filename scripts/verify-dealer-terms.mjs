@@ -66,7 +66,8 @@ try {
   const { extendDealerCredit, getCollectiveLedger, getDealerLedger, recordLedgerPayment, setLedgerBillCreditNote, setLedgerBillDebitNote, updateLedgerBill } = await import('@/lib/ledgerSystem');
   const { cancelPostgresOrder } = await import('@/lib/postgresOrderStatus');
   const { fillDealerFields } = await import('@/server/terms-content');
-  const { DEFAULT_TERMS_BLOCKS } = await import('@/components/terms/TermsDocument');
+  const { agreementView, dealersMissingSignature } = await import('@/server/terms-signatures');
+  const { DEFAULT_TERMS_BLOCKS, formatAgreementDate } = await import('@/components/terms/TermsDocument');
   const { applyOrderEdit } = await import('@/lib/orderEditApply');
   const { buildOrderEditRevision } = await import('@/lib/orderOverlays');
   const { GET: overlayGET } = await import('@/app/api/order-overlays/[id]/route');
@@ -363,6 +364,33 @@ try {
     const text = async (dealer) => (await fillDealerFields(DEFAULT_TERMS_BLOCKS, dealer.id)).map((block) => block.text).join('\n');
     assert.match(await text(CRED), /30 DAYS/);
     assert.doesNotMatch(await text(ADV), /30 DAYS/);
+    assert.equal((await text(ADV)).match(/Not applicable \(100% advance payment\)/g)?.length, 2);
+    assert.doesNotMatch(await text(ADV), /\[CREDIT/);
+    assert.doesNotMatch(await text(CRED), /Not applicable/);
+  });
+  await check('the agreement is dated today until the dealer signs, then keeps that day', async () => {
+    const actor = { role: 'DEALER', dealerId: CRED.id, userId: CRED.userId };
+    const dated = async (date) => (await agreementView(actor, CRED.id)).blocks.some((block) => block.text.includes(`Date: ${formatAgreementDate(date)}*`));
+    const sign = (slot, signedAt) => prisma.termsSignature.create({ data: { dealerId: CRED.id, slot, signedAt, signerUserId: CRED.userId, signerRole: 'DEALER', signerName: 'IT', image: 'x', document: [] } });
+    const adminSees = async (date) => (await agreementView(adminActor, CRED.id)).blocks.some((block) => block.text.includes(`Date: ${date}*`));
+    const missing = async () => (await dealersMissingSignature([CRED.id, ADV.id])).has(CRED.id);
+    // 20:00 UTC is already the next day in India.
+    const signedAt = new Date('2026-03-04T20:00:00Z');
+    assert.equal(formatAgreementDate(signedAt), '5 March 2026');
+    await sign('Authorized Signatory', signedAt);
+    assert(await dated(new Date()), 'another signer must not fix the date');
+    assert(await adminSees('Not signed yet'));
+    assert.equal(await missing(), true);
+    await sign('Dealer signature', signedAt);
+    assert(await dated(signedAt));
+    assert(await adminSees('5 March 2026'));
+    assert.equal(await missing(), false);
+    assert((await dealersMissingSignature([ADV.id])).has(ADV.id), 'one dealer signing must not cover another');
+    // Editing the document voids the signature.
+    await prisma.appSetting.create({ data: { key: `terms:dealer:${CRED.id}`, value: DEFAULT_TERMS_BLOCKS } });
+    assert(await adminSees('Not signed yet'));
+    assert.equal(await missing(), true);
+    await prisma.appSetting.delete({ where: { key: `terms:dealer:${CRED.id}` } });
   });
 
   // ── Switching through the dealer edit (what an admin actually does) ─────────

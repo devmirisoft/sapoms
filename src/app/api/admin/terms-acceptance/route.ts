@@ -3,6 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import { adminDetailResponse } from "@/server/admin/admin-response";
 import { AdminRouteError, adminErrorResponse } from "@/server/admin/admin-errors";
 import { auditAdminAction, requestIdFrom, requireAdmin, requireAdminOnly } from "@/server/admin/admin-route";
+import { dealersMissingSignature } from "@/server/terms-signatures";
 
 export const runtime = "nodejs";
 
@@ -27,6 +28,8 @@ export async function GET(_request: NextRequest) {
       orderBy: [{ termsAcceptedAt: "asc" }, { businessName: "asc" }],
     });
 
+    const unsigned = await dealersMissingSignature(dealers.map((dealer) => dealer.id));
+
     return NextResponse.json(
       adminDetailResponse(
         dealers.map((dealer) => ({
@@ -38,6 +41,8 @@ export async function GET(_request: NextRequest) {
           city: dealer.city,
           state: dealer.state,
           acceptedAt: dealer.termsAcceptedAt?.toISOString() ?? null,
+          // Accepted, but the dealer's signature is missing from the current document.
+          signaturePending: Boolean(dealer.termsAcceptedAt) && unsigned.has(dealer.id),
           active: dealer.termsActive,
           createdAt: dealer.createdAt.toISOString(),
         })),

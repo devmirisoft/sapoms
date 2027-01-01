@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { DEALER_PLACEHOLDERS, DEFAULT_TERMS_BLOCKS, TERMS_BLOCK_TYPES, TermsDocument, type TermsBlock, type TermsBlockType } from "@/components/terms/TermsDocument";
+import { DATE_PLACEHOLDER, DEALER_PLACEHOLDERS, DEFAULT_TERMS_BLOCKS, TERMS_BLOCK_TYPES, TermsDocument, fillPlaceholders, formatAgreementDate, type TermsBlock, type TermsBlockType } from "@/components/terms/TermsDocument";
 
 const TYPE_LABEL: Record<TermsBlockType, string> = {
   h1: "Heading 1", h2: "Heading 2", h3: "Heading 3", h4: "Heading 4", h5: "Heading 5", h6: "Heading 6", p: "Paragraph", sign: "Signatures",
@@ -146,6 +146,9 @@ export function TermsBlocksEditor({
               + {type.startsWith("h") ? type.toUpperCase() : TYPE_LABEL[type]}
             </button>
           ))}
+          <button type="button" onClick={() => onChange([...blocks, { type: "p", text: `**Date: ${DATE_PLACEHOLDER}**` }])} className={buttonClass}>
+            + Date
+          </button>
           <button type="button" onClick={loadAgreement} className={buttonClass}>Load standard agreement</button>
         </div>
         <p className="text-xs text-[#667085]">
@@ -155,6 +158,9 @@ export function TermsBlocksEditor({
         <p className="text-xs text-[#667085]">
           Filled in from each dealer&apos;s profile when they view it: {DEALER_PLACEHOLDERS.join(", ")}.
         </p>
+        <p className="text-xs text-[#667085]">
+          {DATE_PLACEHOLDER} shows the day the dealer signed. Until then the dealer sees today&apos;s date, and admins and staff see &ldquo;Not signed yet&rdquo;. It works inside any text.
+        </p>
 
         {children}
       </div>
@@ -162,7 +168,7 @@ export function TermsBlocksEditor({
       {/* An A4 page laid out the way dealers read it; it stays in view beside the long block list. */}
       <div className="rounded bg-[#eef1f6] p-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
         <div className="mx-auto flex min-h-[297mm] w-[210mm] max-w-full flex-col bg-white px-6 py-8 text-sm leading-relaxed text-slate-700 shadow-md sm:px-[12mm] sm:py-[10mm]">
-          <TermsDocument blocks={blocks} />
+          <TermsDocument blocks={fillPlaceholders(blocks, { [DATE_PLACEHOLDER]: formatAgreementDate(new Date()) })} />
         </div>
       </div>
     </div>
