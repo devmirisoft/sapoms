@@ -18,6 +18,7 @@ import {
   type ProductInsights,
   type RankBy,
 } from "@/server/reports/productInsights";
+import ProductSearchSection from "./ProductSearchSection";
 
 type ProductRow = ProductInsights["products"]["top"][number];
 type InsightsData = Omit<ProductInsights, "products" | "acceptedPieces" | "dispatchedPieces"> & {
@@ -250,6 +251,8 @@ export default function ProductInsightsPage() {
             </div>
           )}
         </div>
+
+        <ProductSearchSection range={range} filters={filters} rankBy={rankBy} />
 
         {insightsQ.isError && (
           <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{(insightsQ.error as Error).message || "Failed to load the report."}</div>

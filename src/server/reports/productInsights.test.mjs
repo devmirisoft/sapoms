@@ -8,7 +8,7 @@ const source = await fs.readFile(path.resolve("src/server/reports/productInsight
 const transpiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { buildProductInsights, mainProductCategory, nextDimension } = await import(`data:text/javascript;base64,${Buffer.from(transpiled, "utf8").toString("base64")}`);
+const { buildProductInsights, buildProductSearch, matchesCatNo, mainProductCategory, nextDimension } = await import(`data:text/javascript;base64,${Buffer.from(transpiled, "utf8").toString("base64")}`);
 
 function line(overrides = {}) {
   return {
@@ -128,6 +128,41 @@ test("drilling walks region → ASM → sales manager → city → dealer and st
   assert.deepEqual(["region", "asm", "sm", "city", "dealer"].map(nextDimension), ["asm", "sm", "city", "dealer", "dealer"]);
 });
 
+test("a Cat no finds its own size, and a base finds all of its sizes only", () => {
+  const found = (catNo) => ["50", "50/6", "50/8", "150/8", "500/1", "OM50-02"].filter((key) => matchesCatNo(key, catNo));
+  assert.deepEqual(found("50"), ["50", "50/6", "50/8"]);
+  assert.deepEqual(found(" 50/8 "), ["50/8"]);
+  assert.deepEqual(found("om50"), ["OM50-02"]);
+  assert.deepEqual(found(" "), []);
+});
+
+test("Cat no search splits dispatched pieces by place and narrows the levels below a pick", () => {
+  const size = (overrides) => line({ productKey: "50/8", catalogueNumber: "50/8", state: "Haryana", ...overrides });
+  const dispatched = [
+    size({ pieces: 60 }),
+    size({ orderId: "2", dealerId: "d2", dealer: "Beta", city: "Ludhiana", state: "Punjab", productKey: "50/6", catalogueNumber: "50/6", pieces: 15 }),
+    size({ orderId: "3", dealerId: "d3", dealer: "Gamma", city: "Pune", state: "", regionKey: "WEST_1", region: "West 1", pieces: 25, valuePaise: 900_000 }),
+    line({ pieces: 999 }),
+  ];
+  const run = (options) => buildProductSearch(dispatched, { catNo: "50", filters: {}, picks: {}, rankBy: "pieces", ...options });
+  const rows = (list) => list.map((row) => [row.label, row.pieces, row.share]);
+
+  const all = run();
+  assert.deepEqual(all.totals, { pieces: 100, value: 11_000, orders: 3, dealers: 3 });
+  assert.deepEqual(all.sizes.map((row) => [row.key, row.pieces]), [["50/8", 85], ["50/6", 15]]);
+  assert.deepEqual(rows(all.places.region), [["North 1", 75, 75], ["West 1", 25, 25]]);
+  assert.deepEqual(rows(all.places.state), [["Haryana", 60, 60], ["No state", 25, 25], ["Punjab", 15, 15]]);
+  assert.equal(run({ rankBy: "value" }).places.region[0].label, "West 1");
+
+  const north = run({ picks: { region: "NORTH_1" } });
+  assert.equal(north.totals.pieces, 75);
+  assert.equal(north.places.region.length, 2);
+  assert.deepEqual(rows(north.places.state), [["Haryana", 60, 80], ["Punjab", 15, 20]]);
+  assert.deepEqual(rows(north.places.dealer), [["Alpha Labs", 60, 80], ["Beta", 15, 20]]);
+  assert.deepEqual(rows(run({ picks: { region: "WEST_1", state: "none" } }).places.city), [["Pune", 25, 100]]);
+  assert.equal(run({ filters: { region: "WEST_1" } }).totals.pieces, 25);
+});
+
 test("order counts include unbilled orders and count matching lines and shipments once per order", () => {
   const billed = [line(), line({ pieces: 5, valuePaise: 50_000 }), lines[2]];
   const orders = [
@@ -205,7 +240,10 @@ test("Product Insights uses each stage date and exports the same filtered piece 
     "@/server/admin/admin-route": { requireAdmin: async () => {} },
     "@/server/admin/admin-errors": { adminErrorResponse: (error) => { throw error; } },
     "@/lib/salesRegions": { formatSalesRegionLabel: (region) => region },
-    "@/lib/catalogue": { findCatalogueEntry: () => ({ product: catalogue[0] }) },
+    "@/lib/catalogue": {
+      findCatalogueEntry: () => ({ product: catalogue[0] }),
+      rankCatalogueMatches: (options, query) => ({ matches: options.filter(({ searchSku }) => searchSku.includes(query.toLowerCase())) }),
+    },
     "@/server/modules/products/catalogue": { loadCatalogue: async () => ({ index: {}, products: catalogue }) },
     "@/server/modules/staff-dashboard-charts": { cityName: (city) => city },
     "@/server/reports/productInsights": insights,
@@ -239,6 +277,15 @@ test("Product Insights uses each stage date and exports the same filtered piece 
   }
   const { data } = await (await report("2026-11-10", "2026-11-13", "city=Ambala&product=OTHER")).json();
   assert.deepEqual([data.acceptedPieces, data.dispatchedPieces, data.totals.pieces], [0, 0, 0]);
+
+  const search = async (from, to, catNo) => (await (await report(from, to, `catNo=${catNo}`)).json()).data;
+  const flask = await search("2026-11-11", "2026-11-11", "f");
+  assert.deepEqual([flask.totals.pieces, flask.totals.value, flask.places.state[0].label], [8, 400, "No state"]);
+  assert.equal((await search("2026-11-10", "2026-11-13", "F-100")).totals.pieces, 20);
+  const idle = await search("2026-11-10", "2026-11-10", "F-100");
+  assert.deepEqual([idle.totals.pieces, idle.known, idle.suggestions], [0, true, []]);
+  const unknown = await search("2026-11-10", "2026-11-13", "100");
+  assert.deepEqual([unknown.known, unknown.suggestions.map(({ sku }) => sku)], [false, ["F-100", "P-100"]]);
 
   const glass = await (await report("2026-11-10", "2026-11-13", "category=Lab%20Glassware")).json();
   assert.deepEqual([glass.data.acceptedPieces, glass.data.dispatchedPieces, glass.data.totals.pieces], [20, 20, 12]);
