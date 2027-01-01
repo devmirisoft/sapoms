@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { compatibilitySuccess } from "@/server/http/compat-response";
 import { findActivePostgresUserByLoginIdentifier, normalizeLoginIdentifier } from "@/server/auth/providers/postgres-auth.provider";
-import { createEmailOtpForUser, invalidateEmailOtp, requiresEmailOtp } from "@/server/auth/email-otp";
+import { canResetPasswordByEmail, createEmailOtpForUser, invalidateEmailOtp } from "@/server/auth/email-otp";
 import { sendPasswordResetOtp } from "@/server/auth/email";
 import { writeAuthAuditLog } from "@/server/auth/session";
 
@@ -25,8 +25,8 @@ export async function POST(request: NextRequest) {
     let actor;
     try {
       actor = await findActivePostgresUserByLoginIdentifier(loginIdentifier);
-      // Self-service reset is for the emailed-code roles (dealers, staff, NSMs); admins and accountants go through an admin.
-      if (!requiresEmailOtp(actor.role)) throw new Error("Invalid credentials");
+      // Self-service reset is for dealers, staff, NSMs and accountants; the admin is never reset by email.
+      if (!canResetPasswordByEmail(actor.role)) throw new Error("Invalid credentials");
     } catch {
       await writeAuthAuditLog({
         eventType: "PASSWORD_RESET_REQUEST_IGNORED",

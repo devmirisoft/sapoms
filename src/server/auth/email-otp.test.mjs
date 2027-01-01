@@ -111,11 +111,14 @@ test("The OTP routes are dealer-, staff- and NSM-only, so a code never signs in 
   assert.match(page, /const showOtp = otpRequired/);
 });
 
-test("Password reset request emails a code only to emailed-code roles and never reveals whether an account exists", async () => {
+test("Password reset request emails a code only to reset-by-email roles and never reveals whether an account exists", async () => {
   const route = await read("src/app/api/auth/password-reset/request/route.ts");
   const mailer = await read("src/server/auth/email.ts");
+  const helper = await read("src/server/auth/email-otp.ts");
 
-  assert.match(route, /!requiresEmailOtp\(actor\.role\)/);
+  // Reset-by-email = the emailed-code roles plus accountants; the admin is never reset by email.
+  assert.match(helper, /canResetPasswordByEmail\(role: AuthRole\) \{\s*return requiresEmailOtp\(role\) \|\| role === "ACCOUNTANT";/);
+  assert.match(route, /!canResetPasswordByEmail\(actor\.role\)/);
   assert.match(route, /createEmailOtpForUser\(actor\.userId\)/);
   assert.match(route, /sendPasswordResetOtp\(actor\.email, otp\)/);
   assert.match(mailer, /export async function sendPasswordResetOtp/);
@@ -129,10 +132,12 @@ test("Password reset confirm checks the code before writing, signs out every ses
   const route = await read("src/app/api/auth/password-reset/confirm/route.ts");
 
   assert.match(route, /newPassword: z\.string\(\)\.min\(10\)\.max\(200\)/);
-  assert.match(route, /!requiresEmailOtp\(actor\.role\)/);
+  assert.match(route, /!canResetPasswordByEmail\(actor\.role\)/);
   assert.ok(route.indexOf("verifyEmailOtpForUser(") < route.indexOf("prisma.user.update("));
-  assert.ok(route.indexOf("!requiresEmailOtp(actor.role)") < route.indexOf("verifyEmailOtpForUser("));
+  assert.ok(route.indexOf("!canResetPasswordByEmail(actor.role)") < route.indexOf("verifyEmailOtpForUser("));
   assert.match(route, /tokenVersion: \{ increment: 1 \}/);
+  // A reset also reopens a password login the lockout closed.
+  assert.match(route, /failedLoginCount: 0, loginLockedUntil: null/);
   assert.match(route, /authSession\.updateMany\(\{\s*where: \{ userId: actor\.userId, revokedAt: null \}/);
   assert.doesNotMatch(route, /createSessionForUser|setAuthCookies/);
 });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { compatibilityFailure, compatibilitySuccess } from "@/server/http/compat-response";
-import { postgresAuthenticationProvider, normalizeLoginIdentifier } from "@/server/auth/providers/postgres-auth.provider";
+import { LoginLimitError, postgresAuthenticationProvider, normalizeLoginIdentifier } from "@/server/auth/providers/postgres-auth.provider";
 import { createEmailOtpForUser, invalidateEmailOtp, isEmailOtpEnabled, requiresEmailOtp } from "@/server/auth/email-otp";
 import { sendLoginOtp } from "@/server/auth/email";
 import { createSessionForUser, setAuthCookies, writeAuthAuditLog } from "@/server/auth/session";
@@ -30,6 +30,25 @@ function failed(message = "Invalid credentials", status = 401) {
   return NextResponse.json(compatibilityFailure(message), { status });
 }
 
+// 401 a wrong password with the tries left, 429 a timed lock, 423 a lock only a password reset opens.
+function limitResponse({ kind, detail }: LoginLimitError) {
+  if (kind === "reset_required") {
+    return NextResponse.json({ ...compatibilityFailure("For your security, reset your password with Forgot Password to continue."), data: { lock: "reset_required" } }, { status: 423 });
+  }
+  if (kind === "locked") {
+    const seconds = detail.retryAfter ?? 60;
+    const minutes = Math.ceil(seconds / 60);
+    const wait = seconds < 60 ? `${seconds} seconds` : `${minutes} minute${minutes === 1 ? "" : "s"}`;
+    const message = detail.resetAfter
+      ? `Too many wrong passwords. Login is locked for ${wait}, then you'll need to reset your password.`
+      : `Too many wrong passwords. Try again in ${wait}.`;
+    return NextResponse.json({ ...compatibilityFailure(message), data: { lock: "cooldown", retryAfter: seconds, resetAfter: Boolean(detail.resetAfter) } }, { status: 429 });
+  }
+  const left = detail.triesLeft ?? 0;
+  const next = detail.lockMinutes === 1 ? "a 1-minute wait" : `a 5-minute lock${detail.resetAfter ? " and a password reset" : ""}`;
+  return NextResponse.json({ ...compatibilityFailure(`Invalid credentials. ${left} ${left === 1 ? "try" : "tries"} left before ${next}.`), data: { triesLeft: left } }, { status: 401 });
+}
+
 function maskEmail(email: string) {
   const [local = "", domain = ""] = email.split("@");
   return `${local.slice(0, 2)}${"*".repeat(Math.max(local.length - 2, 1))}@${domain}`;
@@ -48,7 +67,7 @@ async function requireEmailOtp(actor: AuthenticatedPostgresUser, request: NextRe
     if (Number((error as { status?: unknown }).status) === 429) {
       return NextResponse.json(compatibilitySuccess(
         { otpRequired: true, email: maskEmail(actor.email) },
-        `A code was already sent to ${maskEmail(actor.email)}. Enter it below.`,
+        `A code was sent to ${maskEmail(actor.email)} in the last 30 seconds. Enter it, or wait to request a new one.`,
       ));
     }
     if (record) await invalidateEmailOtp(record.id);
@@ -117,7 +136,7 @@ export async function POST(request: NextRequest) {
     setAuthCookies(response, accessToken, refreshToken, request);
     return response;
   } catch (error) {
-    console.error("[POST /api/auth/login]", error);
+    if (!(error instanceof LoginLimitError)) console.error("[POST /api/auth/login]", error);
     await writeAuthAuditLog({
       eventType: "LOGIN_FAILED",
       action: "LOGIN_FAILED",
@@ -128,8 +147,10 @@ export async function POST(request: NextRequest) {
       metadata: {
         loginIdentifier,
         requestedRole,
+        ...(error instanceof LoginLimitError ? { limit: error.kind } : {}),
       },
     });
+    if (error instanceof LoginLimitError) return limitResponse(error);
     if (isDatabaseUnavailableError(error)) {
       return failed("Authentication database is currently unavailable", 503);
     }

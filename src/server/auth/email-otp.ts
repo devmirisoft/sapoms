@@ -19,6 +19,12 @@ export function requiresEmailOtp(role: AuthRole) {
   return EMAIL_OTP_ROLES.has(role);
 }
 
+// Forgot Password: the emailed-code roles plus accountants, who never sign in by code alone.
+// The admin can't reset by email; their lockout never requires it (see postgres-auth.provider.ts).
+export function canResetPasswordByEmail(role: AuthRole) {
+  return requiresEmailOtp(role) || role === "ACCOUNTANT";
+}
+
 function otpPepper() {
   const pepper = process.env.AUTH_OTP_PEPPER?.trim();
   if (!pepper) throw new Error("AUTH_OTP_PEPPER is not configured");
@@ -45,29 +51,28 @@ function hashesMatch(expectedHash: string, actualHash: string) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
+// At most one code per user every 30 seconds. A live code counts, and so does one locked after
+// five wrong guesses (it must not buy an instant replacement); one already used to sign in or
+// reset, or voided because the email failed, does not. The user row lock makes two requests
+// sent at once queue, so the second sees the first one's code and sends nothing.
 export async function createEmailOtpForUser(userId: bigint) {
   const now = new Date();
   const cooldownStart = new Date(now.getTime() - OTP_RESEND_COOLDOWN_MS);
-  const recentOtp = await prisma.emailOtp.findFirst({
-    where: {
-      userId,
-      usedAt: null,
-      createdAt: { gt: cooldownStart },
-    },
-    orderBy: { createdAt: "desc" },
-    select: { id: true },
-  });
-
-  if (recentOtp) {
-    const error = new Error("OTP resend cooldown is active");
-    (error as { status?: number }).status = 429;
-    throw error;
-  }
-
   const otp = generateEmailOtp();
   const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
 
   const record = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+    const recentOtp = await tx.emailOtp.findFirst({
+      where: { userId, createdAt: { gt: cooldownStart }, OR: [{ usedAt: null }, { attempts: { gte: OTP_MAX_ATTEMPTS } }] },
+      select: { id: true },
+    });
+    if (recentOtp) {
+      const error = new Error("OTP resend cooldown is active");
+      (error as { status?: number }).status = 429;
+      throw error;
+    }
+
     await tx.emailOtp.updateMany({
       where: { userId, usedAt: null },
       data: { usedAt: now },

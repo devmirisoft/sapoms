@@ -10,7 +10,6 @@ import {
   Globe,
   Handshake,
   Lightbulb,
-  RotateCcw,
   Settings,
   ShieldCheck,
   Users,
@@ -19,7 +18,9 @@ import {
 import type { StoredUser } from "@/lib/roleAccess"
 import { setCurrentUser } from "@/lib/currentUser"
 import { cn } from "@/lib/utils"
-import ForgotPasswordForm, { OtpCodeField, cardClass, inputClass } from "./ForgotPasswordForm"
+import ForgotPasswordForm, { OtpCodeField, RESEND_COOLDOWN_SECONDS, ResendCodeButton, cardClass, inputClass, useCountdown } from "./ForgotPasswordForm"
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 
 
 const LOGO_SRC = "/Omsons_Logo.png"
@@ -53,6 +54,20 @@ export default function Login() {
   const [error, setError] = useState("")
   const [mode, setMode] = useState<"login" | "forgot">("login")
   const [success, setSuccess] = useState("")
+  const [resendIn, startResend] = useCountdown()
+  // Too many wrong passwords: the server locks password login for a while, and after the 8th
+  // (everyone but an admin) keeps it closed until the password is reset. The server enforces both;
+  // this only shows the countdown and, once a reset is needed, offers nothing but Forgot Password.
+  const [lockIn, startLock] = useCountdown()
+  const [resetAfterLock, setResetAfterLock] = useState(false)
+  const [resetOnly, setResetOnly] = useState(false)
+  const mustReset = resetOnly || (resetAfterLock && lockIn === 0)
+
+  const clearLock = () => {
+    startLock(0)
+    setResetAfterLock(false)
+    setResetOnly(false)
+  }
 
   // Only the server opens the code panel, and only for a dealer or staff member whose password already checked out.
   const showOtp = otpRequired
@@ -108,8 +123,16 @@ export default function Login() {
     setError("")
   }
 
+  const openForgot = () => {
+    resetOtp()
+    setSuccess("")
+    setMode("forgot")
+  }
+
   const handleLogin = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (mustReset) return openForgot()
+    if (lockIn > 0) return
     setError("")
     setSuccess("")
 
@@ -145,9 +168,15 @@ export default function Login() {
           setOtpRequired(true)
           setOtpCode("")
           setNotice(responseMessage)
+          startResend(RESEND_COOLDOWN_SECONDS)
           return
         }
         completeLogin(data.data || { email })
+      } else if (data?.data?.lock === "reset_required") {
+        setResetOnly(true)
+      } else if (data?.data?.lock === "cooldown") {
+        setResetAfterLock(Boolean(data.data.resetAfter))
+        startLock(Number(data.data.retryAfter) || 60)
       } else {
         setError(responseMessage)
       }
@@ -178,6 +207,8 @@ export default function Login() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setError(typeof data?.message === "string" ? data.message : "Unable to send verification code")
+      } else {
+        startResend(RESEND_COOLDOWN_SECONDS)
       }
     } catch (err: unknown) {
       console.error("OTP request error:", err)
@@ -232,6 +263,7 @@ export default function Login() {
               setEmail(resetEmail)
               setPassword("")
               setError("")
+              clearLock()
               setSuccess(message)
               setMode("login")
             }}
@@ -261,12 +293,16 @@ export default function Login() {
                 type="text"
                 placeholder="Enter your email or username"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  clearLock()
+                }}
                 autoComplete="username"
                 className={inputClass}
               />
             </label>
 
+            {!mustReset && (
             <label className="block">
               <span className="mb-2 block pl-2 text-[17px] text-[#0a9bdb]">Password</span>
               <div className="relative">
@@ -289,6 +325,7 @@ export default function Login() {
                 </button>
               </div>
             </label>
+            )}
           </div>
 
           {/* Dealer and staff second factor: slides open only after the password check passes. */}
@@ -316,33 +353,31 @@ export default function Login() {
                 >
                   Use Password
                 </button>
-                <button
-                  type="button"
-                  onClick={handleRequestOtp}
-                  disabled={otpLoading}
-                  className="flex items-center gap-1.5 text-[12px] font-semibold text-brand-600 hover:text-brand-500 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <RotateCcw size={12} />
-                  Resend Code
-                </button>
+                <ResendCodeButton secondsLeft={resendIn} disabled={otpLoading} onClick={handleRequestOtp} />
               </div>
             </div>
           </div>
 
-          {/* Forgot password */}
-          <div className="mt-3 flex justify-end">
-            <button
-              type="button"
-              onClick={() => {
-                resetOtp()
-                setSuccess("")
-                setMode("forgot")
-              }}
-              className="text-[13px] text-brand-600 hover:text-brand-500"
-            >
-              Forgot Password?
-            </button>
-          </div>
+          {/* Forgot password: the only way on once the lockout needs a reset. */}
+          {mustReset ? (
+            <p className="mt-4 rounded-xl border border-amber-100 bg-amber-50 px-4 py-2.5 text-[12px] font-semibold text-amber-700">
+              Too many invalid credentials. For your security, reset your password to continue.
+            </p>
+          ) : (
+            <div className="mt-3 flex justify-end">
+              <button type="button" onClick={openForgot} className="text-[13px] text-brand-600 hover:text-brand-500">
+                Forgot Password?
+              </button>
+            </div>
+          )}
+
+          {lockIn > 0 && (
+            <p className="mt-4 rounded-xl border border-red-100 bg-red-50 px-4 py-2.5 text-[12px] font-semibold text-red-600">
+              {resetAfterLock
+                ? `Too many invalid credentials. Login is locked for ${clock(lockIn)}. After that you'll need to reset your password.`
+                : `Too many invalid credentials. Try again in ${clock(lockIn)}.`}
+            </p>
+          )}
 
           {success && (
             <p className="mt-4 rounded-xl border border-green-100 bg-green-50 px-4 py-2.5 text-[12px] font-semibold text-green-700">
@@ -361,10 +396,10 @@ export default function Login() {
           <div className="mt-10 flex justify-end">
             <button
               type="submit"
-              disabled={loading || otpLoading}
+              disabled={loading || otpLoading || (lockIn > 0 && !mustReset)}
               className="h-12 min-w-[150px] rounded-full bg-[#0a9bdb] px-8 text-[20px] font-semibold text-white shadow-[0_10px_24px_rgba(10,155,219,0.3)] transition hover:-translate-y-0.5 hover:bg-[#088bc6] active:translate-y-0 disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-70"
             >
-              {showOtp ? (otpLoading ? "Verifying..." : "Verify & Login") : loading ? "Signing in..." : "Login"}
+              {mustReset ? "Forgot Password" : showOtp ? (otpLoading ? "Verifying..." : "Verify & Login") : loading ? "Signing in..." : "Login"}
             </button>
           </div>
         </form>

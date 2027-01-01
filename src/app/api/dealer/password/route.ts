@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
     await prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: actor.userId },
-        data: { passwordHash, passwordUpdatedAt, tokenVersion: { increment: 1 } },
+        data: { passwordHash, passwordUpdatedAt, tokenVersion: { increment: 1 }, failedLoginCount: 0, loginLockedUntil: null },
       });
       await tx.authSession.updateMany({
         where: { userId: actor.userId, id: { not: actor.sessionId }, revokedAt: null },

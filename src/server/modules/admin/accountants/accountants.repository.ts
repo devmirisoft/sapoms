@@ -79,7 +79,11 @@ export class PostgresAdminAccountantRepository {
       userData.email = input.email.trim();
       userData.normalizedEmail = normalizeEmail(input.email);
     }
-    if (input.password) userData.passwordHash = await hashPassword(input.password);
+    if (input.password) {
+      userData.passwordHash = await hashPassword(input.password);
+      userData.failedLoginCount = 0;
+      userData.loginLockedUntil = null;
+    }
     if (input.status) userData.status = input.status;
 
     const profileData: Prisma.AccountantProfileUpdateInput = {};

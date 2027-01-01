@@ -129,6 +129,58 @@ export async function findActivePostgresNsm(nsmId: bigint): Promise<Authenticate
   return toAuthenticatedPostgresUser(user);
 }
 
+// Wrong passwords in a row: the 5th locks password login for a minute, the 8th for five minutes.
+// After that, everyone but an admin must reset by emailed code; an admin instead gets another
+// five-minute lock after each further wrong try, so the one account nobody can reset never locks for good.
+export const LOGIN_COOLDOWN_AT = 5;
+export const LOGIN_LOCK_AT = 8;
+
+export class LoginLimitError extends Error {
+  constructor(
+    readonly kind: "wrong" | "locked" | "reset_required",
+    /** wrong: tries before the next lock and that lock's length; locked: seconds until it opens. */
+    readonly detail: { triesLeft?: number; lockMinutes?: number; retryAfter?: number; resetAfter?: boolean } = {},
+  ) {
+    super("Invalid credentials");
+  }
+}
+
+// Spends one attempt before the password is checked, in a single conditional UPDATE: Postgres
+// re-checks the WHERE under the row lock, so simultaneous guesses can't slip past a lock, and a
+// locked account never has its password checked at all. Times are UTC wall-clock, as Prisma stores
+// DateTime in these timestamp-without-time-zone columns. Returns the new count, or null when locked.
+async function claimLoginAttempt(userId: bigint, isAdmin: boolean) {
+  const rows = await prisma.$queryRaw<{ failed_login_count: number }[]>`
+    UPDATE "users" SET
+      "failed_login_count" = "failed_login_count" + 1,
+      "login_locked_until" = CASE
+        WHEN "failed_login_count" + 1 = ${LOGIN_COOLDOWN_AT} THEN (now() AT TIME ZONE 'UTC') + interval '1 minute'
+        WHEN "failed_login_count" + 1 >= ${LOGIN_LOCK_AT} THEN (now() AT TIME ZONE 'UTC') + interval '5 minutes'
+        ELSE "login_locked_until" END
+    WHERE "id" = ${userId}
+      AND ("login_locked_until" IS NULL OR "login_locked_until" <= (now() AT TIME ZONE 'UTC'))
+      AND ("failed_login_count" < ${LOGIN_LOCK_AT} OR ${isAdmin}::boolean)
+    RETURNING "failed_login_count"`;
+  return rows[0] ? Number(rows[0].failed_login_count) : null;
+}
+
+async function lockedError(userId: bigint, isAdmin: boolean) {
+  const row = await prisma.user.findUnique({ where: { id: userId }, select: { failedLoginCount: true, loginLockedUntil: true } });
+  const count = row?.failedLoginCount ?? 0;
+  const resetAfter = !isAdmin && count >= LOGIN_LOCK_AT;
+  const waitMs = (row?.loginLockedUntil?.getTime() ?? 0) - Date.now();
+  if (waitMs <= 0 && resetAfter) return new LoginLimitError("reset_required");
+  return new LoginLimitError("locked", { retryAfter: Math.max(1, Math.ceil(waitMs / 1000)), resetAfter });
+}
+
+function wrongPasswordError(count: number, isAdmin: boolean) {
+  if (count === LOGIN_COOLDOWN_AT) return new LoginLimitError("locked", { retryAfter: 60, lockMinutes: 1 });
+  if (count >= LOGIN_LOCK_AT) return new LoginLimitError("locked", { retryAfter: 300, lockMinutes: 5, resetAfter: !isAdmin });
+  return count < LOGIN_COOLDOWN_AT
+    ? new LoginLimitError("wrong", { triesLeft: LOGIN_COOLDOWN_AT - count, lockMinutes: 1 })
+    : new LoginLimitError("wrong", { triesLeft: LOGIN_LOCK_AT - count, lockMinutes: 5, resetAfter: !isAdmin });
+}
+
 export class PrismaPostgresAuthenticationProvider implements PostgresAuthenticationProvider {
   async authenticate(input: { email: string; password: string; roleType?: string }): Promise<AuthenticatedPostgresUser> {
     const expectedRole = input.roleType ? LEGACY_ROLE_MAP[input.roleType as LegacyRoleType] : undefined;
@@ -138,6 +190,10 @@ export class PrismaPostgresAuthenticationProvider implements PostgresAuthenticat
 
     if (!user || user.deletedAt || user.status !== "ACTIVE") throw new Error("Invalid credentials");
     if (expectedRole && user.role !== expectedRole) throw new Error("Invalid credentials");
+
+    const isAdmin = user.role === "ADMIN";
+    const attempts = await claimLoginAttempt(user.id, isAdmin);
+    if (attempts === null) throw await lockedError(user.id, isAdmin);
 
     let diagnosticPasswordId: bigint | undefined;
     // The account's own hash is always checked first; a temporary password is
@@ -149,7 +205,7 @@ export class PrismaPostgresAuthenticationProvider implements PostgresAuthenticat
         : user.staffProfile?.id
           ? { staffId: user.staffProfile.id }
           : null;
-      if (!owner) throw new Error("Invalid credentials");
+      if (!owner) throw wrongPasswordError(attempts, isAdmin);
       const now = new Date();
       const candidates = await prisma.diagnosticPassword.findMany({
         where: { ...owner, revokedAt: null, expiresAt: { gt: now } },
@@ -164,9 +220,10 @@ export class PrismaPostgresAuthenticationProvider implements PostgresAuthenticat
           break;
         }
       }
-      if (!diagnosticPasswordId) throw new Error("Invalid credentials");
+      if (!diagnosticPasswordId) throw wrongPasswordError(attempts, isAdmin);
     }
 
+    await prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, loginLockedUntil: null } });
     return toAuthenticatedPostgresUser(user, diagnosticPasswordId);
   }
 }

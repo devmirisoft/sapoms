@@ -104,6 +104,9 @@ model User {
   tokenVersion       Int        @default(1) @map("token_version")
   passwordUpdatedAt  DateTime?  @map("password_updated_at")
   lastLoginAt        DateTime?  @map("last_login_at")
+  /// Wrong passwords in a row; see claimLoginAttempt in postgres-auth.provider.ts.
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
+  loginLockedUntil   DateTime?  @map("login_locked_until")
   createdAt          DateTime   @default(now()) @map("created_at")
   updatedAt          DateTime   @updatedAt @map("updated_at")
   deletedAt          DateTime?  @map("deleted_at")

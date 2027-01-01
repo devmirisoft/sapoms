@@ -1,6 +1,6 @@
 // Integration test for forgot password: the request and confirm routes and the shared
-// code check (verifyEmailOtpForUser), run against a real, throwaway Postgres database
-// (created, migrated, seeded, then dropped).
+// code check (verifyEmailOtpForUser), plus the login route's wrong-password limits, run
+// against a real, throwaway Postgres database (created, migrated, seeded, then dropped).
 // No email can leave: @/server/auth/email is swapped for a stub that only records
 // { to, otp }, and the SMTP settings are blanked before anything loads.
 //
@@ -28,6 +28,8 @@ if (!['localhost', '127.0.0.1', '[::1]', '::1'].includes(serverUrl.hostname)) {
 }
 for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'EMAIL_FROM']) process.env[key] = '';
 process.env.AUTH_OTP_PEPPER = randomBytes(24).toString('hex');
+process.env.JWT_SECRET ||= randomBytes(32).toString('hex'); // the login route mints sessions
+process.env.ENABLE_EMAIL_OTP = 'true';
 const DB_NAME = `sapoms_it_${Date.now()}`;
 const testUrl = new URL(serverUrl);
 testUrl.pathname = `/${DB_NAME}`;
@@ -87,6 +89,7 @@ try {
 
   const { POST: requestReset } = await import('@/app/api/auth/password-reset/request/route');
   const { POST: confirmReset } = await import('@/app/api/auth/password-reset/confirm/route');
+  const { POST: loginRoute } = await import('@/app/api/auth/login/route');
   const { createEmailOtpForUser, verifyEmailOtpForUser, OTP_MAX_ATTEMPTS } = await import('@/server/auth/email-otp');
   const { verifyPassword } = await import('@/server/auth/password');
   const { postgresAuthenticationProvider } = await import('@/server/auth/providers/postgres-auth.provider');
@@ -110,6 +113,13 @@ try {
   const inactiveUser = await user('it-reset-inactive@example.test', 'DEALER', 'INACTIVE');
   await prisma.dealerProfile.create({ data: { userId: inactiveUser.id, businessName: 'IT Inactive Dealer', dealerCode: '9302', discountPercent: 50, termsAcceptedAt: new Date() } });
   for (const n of [1, 2]) await prisma.authSession.create({ data: { userId: dealerUser.id, refreshTokenHash: `it-refresh-${n}`, expiresAt: new Date(Date.now() + 86_400_000) } });
+  // Accounts only the login-limit checks touch, so their wrong-password counts start at 0.
+  const lockDealer = await user('it-lock-dealer@example.test', 'DEALER');
+  await prisma.dealerProfile.create({ data: { userId: lockDealer.id, businessName: 'IT Lock Dealer', dealerCode: '9303', discountPercent: 50, termsAcceptedAt: new Date() } });
+  const lockAdmin = await user('it-lock-admin@example.test', 'ADMIN');
+  await prisma.adminProfile.create({ data: { userId: lockAdmin.id, displayName: 'IT Lock Admin' } });
+  const burstUser = await user('it-lock-burst@example.test', 'STAFF');
+  await prisma.staffProfile.create({ data: { userId: burstUser.id, displayName: 'IT Burst Staff', staffRoleType: '2' } });
 
   // ── Helpers ───────────────────────────────────────────────────────────────────
   const post = async (handler, body) => {
@@ -152,15 +162,20 @@ try {
     assert.equal((await post(requestReset, { email: staffUser.email })).status, 200);
     assert.match(lastCodeFor(staffUser.email), /^\d{6}$/);
   });
-  await check('unknown, admin, accountant and deactivated emails get the same reply, and no code is made or sent', async () => {
+  await check('unknown, admin and deactivated emails get the same reply, and no code is made or sent', async () => {
     const before = mail().length;
-    for (const email of ['nobody@example.test', adminUser.email, accountantUser.email, inactiveUser.email]) {
+    for (const email of ['nobody@example.test', adminUser.email, inactiveUser.email]) {
       const r = await post(requestReset, { email });
       assert.equal(r.status, 200, email);
       assert.deepEqual(r.body, generic, email);
     }
     assert.equal(mail().length, before);
-    assert.equal(await prisma.emailOtp.count({ where: { userId: { in: [adminUser.id, accountantUser.id, inactiveUser.id] } } }), 0);
+    assert.equal(await prisma.emailOtp.count({ where: { userId: { in: [adminUser.id, inactiveUser.id] } } }), 0);
+  });
+  await check('an accountant gets a reset code too', async () => {
+    const r = await post(requestReset, { email: accountantUser.email });
+    assert.deepEqual(r.body, generic);
+    assert.match(lastCodeFor(accountantUser.email), /^\d{6}$/);
   });
   await check('asking again within 30 seconds sends nothing and keeps the first code', async () => {
     const before = mail().length;
@@ -171,7 +186,7 @@ try {
     assert.equal(await prisma.emailOtp.count({ where: { userId: dealerUser.id } }), 1);
     assert.equal((await latestCode(dealerUser.id)).usedAt, null);
   });
-  await check('when the mail server fails the reply is 500, and the code it made is cancelled', async () => {
+  await check('when the mail server fails the reply is 500, the code it made is cancelled, and a retry may send at once', async () => {
     await skipCooldown(staffUser.id);
     globalThis.__mailDown = true;
     try {
@@ -180,6 +195,9 @@ try {
       globalThis.__mailDown = false;
     }
     assert.notEqual((await latestCode(staffUser.id)).usedAt, null);
+    const before = mail().length;
+    assert.equal((await post(requestReset, { email: staffUser.email })).status, 200);
+    assert.equal(mail().length, before + 1, 'nothing reached the inbox, so the 30 seconds do not apply');
   });
 
   // ── Using it ──────────────────────────────────────────────────────────────────
@@ -226,6 +244,10 @@ try {
     await prisma.emailOtp.updateMany({ where: { userId: dealerUser.id, usedAt: null }, data: { expiresAt: new Date(Date.now() - 1000) } });
     assert.equal((await confirm(code, 'Another#Pass1')).status, 401);
   });
+  await check('the accountant resets with that code and signs in with the new password', async () => {
+    assert.equal((await confirm(lastCodeFor(accountantUser.email), NEW_PASSWORD, accountantUser.email)).status, 200);
+    await postgresAuthenticationProvider.authenticate({ email: accountantUser.email, password: NEW_PASSWORD });
+  });
   await check('a code can never reset an admin password', async () => {
     const { otp } = await createEmailOtpForUser(adminUser.id);
     const before = (await userRow(adminUser.id)).passwordHash;
@@ -249,6 +271,120 @@ try {
     const outcomes = await Promise.allSettled([verifyEmailOtpForUser(dealerUser.id, code), verifyEmailOtpForUser(dealerUser.id, code)]);
     assert.equal(outcomes.filter((o) => o.status === 'fulfilled').length, 1);
   });
+  // ── One emailed code per account every 30 seconds ───────────────────────────────
+  console.log('\nCode resend cooldown');
+  await check('two code requests sent at once send exactly one email', async () => {
+    await skipCooldown(staffUser.id);
+    const before = mail().length;
+    const replies = await Promise.all([post(requestReset, { email: staffUser.email }), post(requestReset, { email: staffUser.email })]);
+    assert.deepEqual(replies.map((r) => r.status), [200, 200]);
+    assert.equal(mail().length, before + 1);
+  });
+  await check('a code locked by 5 wrong guesses does not buy an instant new one', async () => {
+    const code = await freshCode(staffUser);
+    for (let n = 1; n <= OTP_MAX_ATTEMPTS; n++) await confirm(wrong(code, n), 'Another#Pass1', staffUser.email);
+    assert.notEqual((await latestCode(staffUser.id)).usedAt, null, 'the code is locked');
+    const before = mail().length;
+    assert.equal((await post(requestReset, { email: staffUser.email })).status, 200);
+    assert.equal(mail().length, before, 'nothing sent inside the 30 seconds');
+    await skipCooldown(staffUser.id);
+    await post(requestReset, { email: staffUser.email });
+    assert.equal(mail().length, before + 1, 'sent once the 30 seconds are over');
+  });
+
+  // ── Wrong passwords at login ──────────────────────────────────────────────────
+  console.log('\nPOST /api/auth/login: wrong-password limits');
+  const login = (email, password) => post(loginRoute, { email, password });
+  const lockRow = (id) => prisma.user.findUniqueOrThrow({ where: { id }, select: { failedLoginCount: true, loginLockedUntil: true } });
+  // Ends the current lock instead of waiting it out.
+  const unlock = (id) => prisma.user.update({ where: { id }, data: { loginLockedUntil: new Date(Date.now() - 1000) } });
+  const BAD = 'Wrong#Pass2026';
+  await check('wrong passwords 1-4 are refused (401) with the tries left counting down', async () => {
+    for (let n = 1; n <= 4; n++) {
+      const r = await login(lockDealer.email, BAD);
+      assert.equal(r.status, 401, json(r.body));
+      assert.equal(r.body.data.triesLeft, 5 - n);
+      assert.match(r.body.message, /^Invalid credentials\. \d tr(y|ies) left before a 1-minute wait\.$/);
+    }
+  });
+  await check('the 5th locks password login for a minute (429), and the right password is not even checked', async () => {
+    const r = await login(lockDealer.email, BAD);
+    assert.equal(r.status, 429, json(r.body));
+    assert.deepEqual(r.body.data, { lock: 'cooldown', retryAfter: 60, resetAfter: false });
+    assert.equal(r.body.message, 'Too many wrong passwords. Try again in 1 minute.');
+    const waitMs = (await lockRow(lockDealer.id)).loginLockedUntil.getTime() - Date.now();
+    assert.ok(waitMs > 50_000 && waitMs <= 61_000, `lock ends in ${waitMs} ms (UTC handling)`);
+    assert.equal((await login(lockDealer.email, OLD_PASSWORD)).status, 429);
+    assert.equal((await lockRow(lockDealer.id)).failedLoginCount, 5);
+  });
+  await check('after the minute, tries 6 and 7 warn of the 5-minute lock and the reset', async () => {
+    await unlock(lockDealer.id);
+    for (const left of [2, 1]) {
+      const r = await login(lockDealer.email, BAD);
+      assert.equal(r.status, 401, json(r.body));
+      assert.equal(r.body.data.triesLeft, left);
+      assert.match(r.body.message, /before a 5-minute lock and a password reset\.$/);
+    }
+  });
+  await check('the 8th locks for 5 minutes, then only a password reset opens it (423)', async () => {
+    const r = await login(lockDealer.email, BAD);
+    assert.equal(r.status, 429, json(r.body));
+    assert.deepEqual(r.body.data, { lock: 'cooldown', retryAfter: 300, resetAfter: true });
+    assert.equal((await login(lockDealer.email, OLD_PASSWORD)).status, 429);
+    await unlock(lockDealer.id);
+    for (const password of [OLD_PASSWORD, BAD]) {
+      const locked = await login(lockDealer.email, password);
+      assert.equal(locked.status, 423, json(locked.body));
+      assert.deepEqual(locked.body.data, { lock: 'reset_required' });
+    }
+    assert.equal((await lockRow(lockDealer.id)).failedLoginCount, 8);
+  });
+  await check('a password reset clears the lock, and the new password signs in', async () => {
+    const code = await freshCode(lockDealer);
+    assert.equal((await confirm(code, NEW_PASSWORD, lockDealer.email)).status, 200);
+    assert.deepEqual(await lockRow(lockDealer.id), { failedLoginCount: 0, loginLockedUntil: null });
+    const before = mail().length;
+    const r = await login(lockDealer.email, NEW_PASSWORD);
+    assert.equal(r.status, 200, json(r.body));
+    assert.equal(r.body.data.otpRequired, true, 'a dealer still gets the emailed code');
+    assert.deepEqual(mail().slice(before).map((m) => `${m.kind} ${m.to}`), [`login ${lockDealer.email}`], 'the used reset code does not hold back the login code');
+  });
+  await check('a right password before the limit sets the count back to 0', async () => {
+    for (let n = 0; n < 3; n++) await login(lockDealer.email, BAD);
+    assert.equal((await lockRow(lockDealer.id)).failedLoginCount, 3);
+    assert.equal((await login(lockDealer.email, NEW_PASSWORD)).status, 200);
+    assert.equal((await lockRow(lockDealer.id)).failedLoginCount, 0);
+  });
+  await check('an admin gets the same locks but is never sent to a reset', async () => {
+    for (let n = 1; n <= 8; n++) {
+      if (n === 6) await unlock(lockAdmin.id);
+      const r = await login(lockAdmin.email, BAD);
+      assert.equal(r.status, n === 5 || n === 8 ? 429 : 401, `try ${n}: ${json(r.body)}`);
+      if (n === 7) assert.match(r.body.message, /before a 5-minute lock\.$/);
+      if (n === 8) assert.deepEqual(r.body.data, { lock: 'cooldown', retryAfter: 300, resetAfter: false });
+    }
+    await unlock(lockAdmin.id);
+    const again = await login(lockAdmin.email, BAD);
+    assert.equal(again.status, 429, 'each further wrong try locks for another 5 minutes');
+    assert.equal(again.body.data.retryAfter, 300);
+    await unlock(lockAdmin.id);
+    assert.equal((await login(lockAdmin.email, OLD_PASSWORD)).status, 200);
+    assert.equal((await lockRow(lockAdmin.id)).failedLoginCount, 0);
+  });
+  await check('an unknown account gets the plain reply and nothing is counted', async () => {
+    const r = await login('nobody@example.test', BAD);
+    assert.equal(r.status, 401);
+    assert.equal(r.body.message, 'Invalid credentials');
+    assert.equal(r.body.data, undefined);
+  });
+  await check('20 wrong passwords sent at once get exactly 5 tries', async () => {
+    const replies = await Promise.all(Array.from({ length: 20 }, () => login(burstUser.email, BAD)));
+    const statuses = replies.map((r) => r.status);
+    assert.equal(statuses.filter((s) => s === 401).length, 4, json(statuses));
+    assert.equal(statuses.filter((s) => s === 429).length, 16, json(statuses));
+    assert.equal((await lockRow(burstUser.id)).failedLoginCount, 5);
+  });
+
   await check('no audit row holds a code that was sent', async () => {
     const logs = json(await prisma.authAuditLog.findMany());
     for (const { otp } of mail()) assert.ok(!logs.includes(otp), `code ${otp} found in auth_audit_logs`);
